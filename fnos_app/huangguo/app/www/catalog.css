@@ -648,16 +648,41 @@ html #modal .theater {
   .theater #next-ep svg {display:none}
 }
 
-/* Local controls */
-#home-tools {position:fixed;right:calc(16px + env(safe-area-inset-right));bottom:calc(24px + env(safe-area-inset-bottom));display:grid;padding:5px;gap:4px;z-index:23;border:1px solid var(--line-soft);border-radius:15px;background:var(--surface);box-shadow:0 4px 18px #0003}
-#home-tools button {width:56px;min-height:56px;padding:0;font-size:12px;border-radius:10px;color:inherit;display:grid;justify-items:center;align-content:center;gap:2px}
-#home-tools #recently-seen {background:#ffd321;color:#111}
-#home-tools .icon {width:22px;height:22px}
+/* Keep the homepage shortcuts readable over bright covers. */
+#home-tools {
+  --tool-size:44px;--tool-icon:18px;--tool-label:11px;--tool-line:16px;
+  --tool-right:20px;--tool-bottom:20px;--tool-hover:#ffffff1a;
+  position:fixed;right:calc(var(--tool-right) + env(safe-area-inset-right));
+  bottom:calc(var(--tool-bottom) + env(safe-area-inset-bottom));z-index:23;
+  display:flex;flex-direction:column;gap:4px;padding:5px;
+  border:1px solid #ffffff1a;border-radius:12px;background:rgba(255,255,255,.05);
+  -webkit-backdrop-filter:blur(12px) brightness(.48);backdrop-filter:blur(12px) brightness(.48);color:#fff;
+}
+#home-tools button {
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  width:var(--tool-size);height:var(--tool-size);padding:0;border:0;border-radius:9px;
+  background:none;color:inherit;box-shadow:none;font:500 var(--tool-label)/var(--tool-line) Arial,Helvetica,sans-serif;
+  white-space:nowrap;letter-spacing:normal;
+}
+#home-tools svg {width:var(--tool-icon);height:var(--tool-icon);fill:none;stroke:currentColor;stroke-width:2.18;stroke-linecap:round;stroke-linejoin:round}
+#home-tools #recently-seen {background:#ffd321;color:#000}
+#home-tools #to-top span {color:#a1a1aa}
+@supports not ((backdrop-filter:blur(12px)) or (-webkit-backdrop-filter:blur(12px))) {
+  #home-tools {background:rgba(27,27,30,.94)}
+}
+[data-theme=light] #home-tools {background:rgba(255,255,255,.82);border-color:#0002;color:#242428;--tool-hover:#0001;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+[data-theme=light] #home-tools #to-top span {color:#45454f}
+@media (hover:hover) and (pointer:fine) {
+  #home-tools #to-top:hover {background:var(--tool-hover)}
+}
+@media(min-width:1024px) {
+  #home-tools {
+    --tool-size:56px;--tool-icon:20px;--tool-label:12px;--tool-line:18px;
+    --tool-right:calc(10px + 26 * var(--unit));--tool-bottom:calc(40 * var(--unit));
+  }
+}
 @media(max-width:1279px) {
-  #home-tools {right:calc(10px + env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));padding:3px;gap:2px}
-  #home-tools button {width:44px;min-height:44px}
-  #home-tools span {display:none}
-  #home-feed {padding-bottom:calc(106px + env(safe-area-inset-bottom))}
+  #home-feed {padding-bottom:calc(128px + env(safe-area-inset-bottom))}
 }
 @media(prefers-reduced-motion:reduce) {
   .home-notice>div {overflow-x:auto;scrollbar-width:none}

@@ -50,7 +50,6 @@
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2 3.1 6.4 7 1-5 5 1.1 7-6.2-3.3-6.2 3.3 1.1-7-5-5 7-1Z"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
     <symbol id="i-profile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M6 19a6 6 0 0 1 12 0"/></symbol>
-    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 21V4m-8 8 8-8 8 8"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24">
       <circle cx="11" cy="11" r="7"></circle>
       <path d="M20 20l-3.8-3.8"></path>
@@ -270,8 +269,14 @@
             <div id="home-sections"></div>
           </div>
           <div id="home-tools" role="group" aria-label="首页快捷操作" hidden>
-            <button type="button" id="recently-seen" aria-controls="panel-personal" aria-label="历史记录" title="历史记录"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>历史记录</span></button>
-            <button type="button" id="to-top" aria-label="回到顶部" title="回到顶部"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg><span>回到顶部</span></button>
+            <button type="button" id="recently-seen" aria-controls="panel-personal" title="最近浏览">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4.25 4.25"/></svg>
+              <span>最近浏览</span>
+            </button>
+            <button type="button" id="to-top" title="回到顶部">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 20V3.5m-8 8 8-8 8 8"/></svg>
+              <span>回到顶部</span>
+            </button>
           </div>
           <div id="search-results" class="grid"></div>
           <nav id="search-pages" class="catalog-pages" aria-label="搜索翻页" hidden></nav>

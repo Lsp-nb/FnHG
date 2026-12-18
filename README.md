@@ -2,30 +2,43 @@
   <img src="fnos_app/huangguo/ICON_256.PNG" width="88" alt="飞牛黄果">
 </p>
 <h1 align="center">飞牛黄果</h1>
-<p align="center">在飞牛 NAS 上看短剧，用同一个飞牛账号在手机和电脑之间接着看。</p>
+<p align="center">飞牛 NAS 上的短剧应用，支持在线播放、下载到本地和跨设备续播。</p>
 <p align="center">
   <strong>v0.0.1 正式版</strong> · fnOS 1.1.3100+ · ArtPlayer · <a href="LICENSE">MIT</a>
 </p>
 <p align="center">
+  <a href="https://github.com/Lsp-nb/FnHG/releases"><strong>下载与发布说明</strong></a> ·
   <a href="#安装与首次设置">安装指南</a> ·
-  <a href="#手机播放">手机播放</a> ·
+  <a href="#手机播放">播放手势</a> ·
   <a href="#常见问题">常见问题</a> ·
   <a href="fnos_app/README.md">开发文档</a> ·
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
-![桌面首页，包含推荐轮播、频道导航和右下角的历史记录与回顶按钮](docs/images/desktop.png)
+在手机上选剧，回到电脑上打开 **我的记录** 就能接着看。每个飞牛账号都有独立的观看进度、喜欢和收藏。管理员可以把剧集下载到 NAS，再次播放时优先读取本地 MP4。
 
-飞牛黄果是第三方 fnOS 原生应用。你可以按关键词、频道、榜单或专题找剧，在线播放，标记喜欢的集数，收藏整部作品。管理员还能将选中的剧集下载到 NAS，再次播放时优先读取本地 MP4。
+## 界面预览
+
+| 手机首页 | 播放与选集 | 观看历史 |
+| :---: | :---: | :---: |
+| [![手机首页，包含频道导航、推荐轮播、最新更新和悬浮快捷键](docs/images/home-mobile.png)](docs/images/home-mobile.png) | [![手机播放页，可标记喜欢、收藏整部剧或选择集数](docs/images/mobile.png)](docs/images/mobile.png) | [![我的记录，可按标题搜索和管理观看历史](docs/images/records.png)](docs/images/records.png) |
+
+**桌面首页**
+
+[![桌面首页，包含频道导航、推荐轮播和最新更新](docs/images/desktop.png)](docs/images/desktop.png)
+
+截图使用虚构剧目和演示数据，点击图片可查看原图。
 
 > [!IMPORTANT]
-> 本项目与飞牛及内容站点无隶属关系，不提供片源或媒体文件。第三方站点可能包含成人内容。仅限成年人在有权访问和保存内容的范围内使用。页面截图均使用虚构的演示数据。
+> 飞牛黄果是第三方应用，与飞牛及内容站点无隶属关系，不提供片源或媒体文件。第三方站点可能包含成人内容。仅限成年人在有权访问和保存内容的范围内使用。
 
 ## 安装与首次设置
 
-1. 确认 NAS 运行 **fnOS 1.1.3100 或更高版本**，并安装飞牛的 **Python 3.12** 运行时。下载和转封装还需要 **FFmpeg**。
-2. 如果本仓库的 **Releases** 页面提供签名 FPK，请核对版本和 SHA-256。只有源码时，请按[构建与安装](fnos_app/README.md#构建与安装)生成安装包。飞牛应用中心无法直接安装源码 ZIP。
-3. 在 **应用中心 → 手动安装** 中选择 `huangguo-0.0.1.fpk`。安装向导提供两种下载位置。
+**运行环境**　fnOS 1.1.3100 及以上，需安装飞牛的 **Python 3.12** 运行时。下载和转封装还需 **FFmpeg**。
+
+1. 打开 [Releases](https://github.com/Lsp-nb/FnHG/releases)，在对应版本的 **Assets** 中查找 `huangguo-0.0.1.fpk` 和 `huangguo-0.0.1.fpk.sha256`。若只有 **Source code**，请按[构建说明](fnos_app/README.md#构建与安装)生成 FPK。源码 ZIP 无法直接安装。
+2. 核对安装包的 SHA-256 后，打开飞牛 **应用中心 → 手动安装**，选择 `.fpk` 文件。
+3. 在安装向导中选择下载位置。使用其他文件夹时，管理员首次打开应用后再确认读写权限。
 
 | 安装选项 | 首次打开应用时 |
 | --- | --- |
@@ -35,12 +48,6 @@
 以后可以在 **我的 NAS → 设置 → 下载目录** 更换位置。手机端点顶部的设备图标进入。更改目录不会移动已下载的文件。
 
 ## 手机播放
-
-<p align="center">
-  <img src="docs/images/mobile.png" width="40%" alt="手机播放页，播放器下方有喜欢和收藏按钮">
-  &nbsp;&nbsp;
-  <img src="docs/images/records.png" width="40%" alt="我的记录，可搜索和管理观看历史">
-</p>
 
 | 操作 | 效果 |
 | --- | --- |
@@ -98,5 +105,5 @@
 ## 开发与反馈
 
 - [应用源码](fnos_app/huangguo) · [构建与测试](fnos_app/README.md) · [测试用例](fnos_app/tests)
-- 在本仓库的 **Issues** 页面反馈问题时，请按[反馈模板](.github/ISSUE_TEMPLATE/bug_report.md)提供 fnOS、客户端、应用版本和复现步骤，遮挡账号、代理、私密路径和带签名的链接。
+- 在 [Issues](https://github.com/Lsp-nb/FnHG/issues) 反馈问题时，请按[反馈模板](.github/ISSUE_TEMPLATE/bug_report.md)提供 fnOS、客户端、应用版本和复现步骤，遮挡账号、代理、私密路径和带签名的链接。
 - 项目自有代码采用 [MIT 许可](LICENSE)。播放器和飞牛 SDK 的来源与许可见[第三方组件](fnos_app/README.md#第三方组件)。

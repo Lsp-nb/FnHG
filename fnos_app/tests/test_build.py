@@ -1,5 +1,6 @@
 import hashlib
 import io
+import shutil
 from pathlib import Path
 import sys
 import tarfile
@@ -9,6 +10,49 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build
+import release
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_manifest_version_is_unambiguous(self):
+        self.assertEqual(build.manifest_version('os_min_version=1.1.3100\nversion=0.0.1'), '0.0.1')
+        for raw in ['os_min_version=1.1.3100', 'version=0.0', 'version=0.00.2',
+                    'version=0.0.1-beta', 'version=0.0.1\nversion=0.0.2']:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                build.manifest_version(raw)
+
+    def test_compare_versions_numerically(self):
+        self.assertTrue(release.should_publish('0.0.10', '0.0.9'))
+        self.assertFalse(release.should_publish('0.0.9', '0.0.10'))
+        self.assertFalse(release.should_publish('0.0.1', '0.0.1'))
+
+    def test_notes_only_describe_the_matching_release(self):
+        log = '## 0.0.10 · 示例\n错误章节\n## 0.0.1 · 正式版\n### 播放\n本次内容\n## 0.0.2\n其他章节'
+        notes = release.release_notes('0.0.1', log, '')
+        self.assertIn('本次内容', notes)
+        self.assertNotIn('章节', notes)
+        self.assertIn('未签名', notes)
+        self.assertIn('huangguo-0.0.1.fpk.sha256', notes)
+        self.assertIn('新内容', release.release_notes('0.0.3', log, '0.0.3 新内容'))
+        self.assertNotIn('其他章节', release.release_notes('0.0.3', log, '0.0.2 其他章节'))
+
+    def test_manifest_only_bump_updates_staged_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = shutil.copytree(build.PACKAGE, Path(tmp) / 'huangguo')
+            manifest = src / 'manifest'
+            old = manifest.read_text('utf8')
+            version = build.manifest_version(old)
+            new = version.rsplit('.', 1)[0] + '.' + str(int(version.split('.')[-1]) + 1)
+            manifest.write_text(old.replace('version=' + version + '\n', 'version=' + new + '\n'), 'utf8')
+            build.prepare_version(src)
+            self.assertIn('changelog=' + new + ' ', manifest.read_text('utf8'))
+            self.assertIn(f'VERSION = "{new}"', (src / 'app/server.py').read_text('utf8'))
+            web = src / 'app/www'
+            html = (web / 'index.html').read_text('utf8')
+            self.assertIn('app.js?v=' + new, html)
+            self.assertIn('artplayer.min.js?v=5.4.0', html)
+            self.assertIn('hls.min.js?v=1.6.15', html)
+            self.assertIn('fn-callback.js?v=' + new, (web / 'fn-callback.html').read_text('utf8'))
 
 
 class AssetBuildTests(unittest.TestCase):

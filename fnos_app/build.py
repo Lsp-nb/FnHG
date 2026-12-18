@@ -64,6 +64,35 @@ def manifest_fields(text):
             for key, value in [line.split("=", 1)]}
 
 
+def manifest_version(text):
+    versions = re.findall(r"(?m)^version[ \t]*=[ \t]*(.*)$", text)
+    if len(versions) != 1 or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", versions[0].strip()):
+        raise ValueError("Expected a single version=X.Y.Z in manifest")
+    return versions[0].strip()
+
+
+def prepare_version(src):
+    """Stamp the staging copy only. Keep upstream asset versions unchanged."""
+    manifest = src / "manifest"
+    raw = manifest.read_text("utf8")
+    version = manifest_version(raw)
+    app = src / "app"
+    server = app / "server.py"
+    code, count = re.subn(r'(?m)^VERSION = "[0-9.]+"$', f'VERSION = "{version}"', server.read_text("utf8"))
+    if count != 1:
+        raise ValueError("Expected one server version")
+    server.write_text(code, encoding="utf8", newline="\n")
+    for page in (app / "www/index.html", app / "www/fn-callback.html"):
+        html = re.sub(r'([\w.-]+\?v=)[0-9.]+(?=")',
+                      lambda m: m[0] if m[1].startswith(('artplayer.min.js?', 'hls.min.js?'))
+                      else m[1] + version, page.read_text("utf8"))
+        page.write_text(html, encoding="utf8", newline="\n")
+    # Do not attribute notes from the last release to a new version.
+    if not manifest_fields(raw).get("changelog", "").startswith(version + " "):
+        raw = re.sub(r'(?m)^changelog=.*$', f'changelog={version} 详见 GitHub Releases。', raw)
+        manifest.write_text(raw, encoding="utf8", newline="\n")
+
+
 def check_source(src):
     fields = manifest_fields((src/"manifest").read_text("utf8"))
     version = fields["version"]
@@ -142,6 +171,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.out.resolve()) as tmp:
         src = shutil.copytree(PACKAGE, Path(tmp)/PACKAGE.name,
                               ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store"))
+        prepare_version(src)
         prepare_icons(src)
         prepare_modules(src)
         version = check_source(src)

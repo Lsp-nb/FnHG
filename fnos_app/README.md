@@ -42,6 +42,7 @@ fnos_app/
 │   └── ICON_256.PNG
 ├── tests/                     # Python 和 Node.js 离线回归测试
 ├── build.py                   # 版本校验、构建及包内文件核对
+├── release.py                 # 比较清单版本，生成 Release 说明
 └── README.md
 ```
 
@@ -51,7 +52,19 @@ fnos_app/
 
 - 本地归档、安装包、构建快捷脚本、桌面图标副本、第三方运行文件、运行配置、数据库、媒体、日志与签名材料留在本机。仓库保留图标原件和第三方许可。
 - 提交前用 `git diff --cached --name-only` 核对暂存清单。忽略规则只影响未跟踪文件，也不会过滤网页上传的文件。使用 GitHub 网页时，仅上传经过核对的源码包解压内容。
-- 发布安装包时，将已签名的 FPK 和校验文件作为 Release 附件。未签名包仅供本地调试。
+
+## GitHub 自动发布
+
+[发布工作流](../.github/workflows/release.yml) 使用 GitHub 自动提供的令牌。构建任务仅有读取权限，发布任务需要仓库允许 `contents: write`。无需配置个人访问令牌或开发者证书。
+
+> [!WARNING]
+> 自动发布使用 `fnpack --nosign`，生成的安装包未经开发者签名。飞牛提示未签名包仅供本地调试，不应公开分发。公开仓库的 Release 附件可被任何人下载。请在启用工作流前核对飞牛的分发要求。
+
+1. **首次发布**　工作流进入 `main` 后，在 **Actions → 飞牛黄果 · 自动发布 → Run workflow** 选择 `main`。手动运行会发布当前清单版本，已有同名 Release 会保留。
+2. **后续发布**　将 [manifest](huangguo/manifest) 的 `version=X.Y.Z` 递增并推送到 `main`。工作流比较整次推送前后的版本。仅修改文档、其他清单字段或调低版本会跳过发布。
+3. **发布说明**　推荐在同一次提交中为 [CHANGELOG.md](../CHANGELOG.md) 增加 `## X.Y.Z · 标题` 小节。缺少该小节时，工作流使用同版本的清单更新说明或版本标题。
+
+测试和校验通过后，工作流会为触发提交创建 `vX.Y.Z` 标签，发布 FPK 和对应的 SHA-256 文件。若标签已指向其他提交，工作流会停止。构建失败后可在 Actions 中查看日志，修复后手动运行当前版本。
 
 ## 构建与安装
 
@@ -171,7 +184,7 @@ python -I -B -m unittest discover -s fnos_app/tests -p 'test_*.py'
 node --test fnos_app/tests/frontend.test.js fnos_app/tests/fn-access.test.js
 ```
 
-打包前请递增版本号，并同步清单、后端、前端资源和文档。输出目录已存在同名 FPK 时，构建默认停止。确需覆盖同一版本时可加 `--overwrite`。
+打包时，脚本会按清单版本更新临时目录里的后端版本、页面资源版本和安装包说明，保留第三方组件版本。请同步更新文档中的示例。输出目录已存在同名 FPK 时，构建默认停止。确需覆盖同一版本时可加 `--overwrite`。
 
 ## 部署与验证
 

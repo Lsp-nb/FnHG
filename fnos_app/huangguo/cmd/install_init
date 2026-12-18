@@ -1,0 +1,8 @@
+#!/bin/bash
+
+LOG="${TRIM_PKGVAR:-/tmp}/install.log"
+mkdir -p "${TRIM_PKGVAR:-/tmp}" 2>/dev/null || true
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+chmod +x "$SCRIPT_DIR"/* 2>/dev/null || true
+echo "$(date '+%Y-%m-%d %H:%M:%S') install_init" >> "$LOG" 2>/dev/null || true
+exit 0

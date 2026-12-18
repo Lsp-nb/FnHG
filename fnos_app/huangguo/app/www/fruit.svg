@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>飞牛黄果</title>
+  <defs>
+    <linearGradient id="blue" x1=".16" y1="0" x2=".74" y2="1">
+      <stop stop-color="#30b7ff"/><stop offset=".48" stop-color="#1678ff"/><stop offset="1" stop-color="#2445de"/>
+    </linearGradient>
+    <linearGradient id="fruit" x1=".4" y1="0" x2=".58" y2="1">
+      <stop stop-color="#fff38a"/><stop offset=".53" stop-color="#ffda34"/><stop offset="1" stop-color="#ffad14"/>
+    </linearGradient>
+    <path id="horn" d="M26 49Q27 43 32 49C48 69 68 78 100 81C75 86 58 100 53 121C34 107 22 83 26 49Z"/>
+  </defs>
+  <rect x="2" y="2" width="252" height="252" rx="58" fill="url(#blue)"/>
+  <g fill="white">
+    <use href="#horn"/><use href="#horn" transform="translate(256) scale(-1 1)"/>
+    <path d="M113 78C114 51 136 31 169 34C167 62 143 80 113 78Z"/>
+  </g>
+  <path fill="url(#fruit)" d="M128 96C142 96 164 82 184 100C217 130 181 212 128 218C75 212 39 130 72 100C92 82 114 96 128 96Z"/>
+  <path d="M109 126Q109 116 118 121L164 148Q172 153 164 158L118 185Q109 190 109 180Z" fill="#164ad2"/>
+</svg>

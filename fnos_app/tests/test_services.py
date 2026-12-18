@@ -1,0 +1,595 @@
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "huangguo/app"))
+import hg_site
+import personal
+import routes
+import media
+import maintenance
+from jobs import Job
+with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, STATE_DIR=tmp, DOWNLOAD_DIR=tmp):
+    import server
+sys.path.pop(0)
+
+
+class DesktopAccessTests(unittest.TestCase):
+    def setUp(self):
+        from email.message import Message
+        gateway = patch.object(server, 'SOCKET_PATH', '/app.sock')
+        gateway.start()
+        self.addCleanup(gateway.stop)
+        self.handler = h = server.AppHandler.__new__(server.AppHandler)
+        h.headers = Message()
+        h.headers['Content-Type'] = 'application/json'
+        h.headers['X-Trim-Userid'] = '204'
+        h.state = Mock(browser_scope='legacy')
+        h.send_json = Mock()
+        h.send_bytes = Mock()
+
+    def test_desktop_entry_uses_gateway_role(self):
+        h = self.handler
+        for role, expected in [(None, 'viewer'), ('false', 'viewer'), ('true', 'admin')]:
+            if role is not None:
+                del h.headers['X-Trim-Isadmin']
+                h.headers['X-Trim-Isadmin'] = role
+            h.serve_static('index.html')
+            html = h.send_bytes.call_args.args[0].decode()
+            self.assertIn(f'data-role="{expected}"', html)
+            self.assertNotIn('__HG_ROLE__', html)
+        del h.headers['X-Trim-Userid']
+        self.assertFalse(h.is_admin())
+
+    def test_viewer_has_online_playback_and_private_records(self):
+        h = self.handler
+        h.headers['X-Trim-Isadmin'] = 'false'
+        h.api_get('/api/status', {})
+        self.assertEqual(h.send_json.call_args.args[0]['data'],
+                         dict(version=server.VERSION, version_label=server.VERSION_LABEL, is_admin=False))
+        h.state.status.assert_not_called()
+        h.state.get_client.return_value.series.return_value = {'title': '测试剧', 'id': 7}
+        h.api_get('/api/detail', {'id':['7']})
+        self.assertEqual(h.send_json.call_args.args[0]['data']['local'], [])
+        h.state.settings.output_root.assert_not_called()
+        h.api_post('/api/play', dict(id=7, ep=2))
+        h.state.playback.start.assert_called_once_with('204', 7, 2, True, 'auto')
+        h.api_get('/api/personal/history', {})
+        h.state.personal.listing.assert_called_once_with('204','history',1,'')
+
+    def test_viewer_cannot_manage_nas(self):
+        h = self.handler
+        for endpoint in ('storage','settings','jobs','jobs/a','downloaded','local-cover','records','media/a','library'):
+            h.api_get('/api/' + endpoint, {})
+            self.assertEqual(h.send_json.call_args.args[1], 403, endpoint)
+        for endpoint in ('storage/dismiss','settings','sync','jobs/remove','jobs/a/cancel','routes','download','download_post','play'):
+            h.api_post('/api/' + endpoint, dict(id=7, ep=1, line='local'))
+            self.assertEqual(h.send_json.call_args.args[1], 403, endpoint)
+        h.state.settings.save.assert_not_called()
+        h.state.playback.start.assert_not_called()
+        h.state.jobs.submit.assert_not_called()
+
+    def test_storage_grants_and_first_run_are_admin_only(self):
+        h = self.handler
+        h.headers['X-Trim-Isadmin'] = 'true'
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, 'STATE_DIR', Path(tmp)), patch.dict(os.environ, TRIM_API_TOKEN='', TRIM_SYS_VERSION='1.2.1202', TRIM_DATA_ACCESSIBLE_PATHS=''):
+            root = Path(tmp)
+            marker = root / '.choose-download-dir'
+            marker.mkdir()
+            h.state.settings = server.core.Settings(root, root / 'downloads')
+            h.state.status.side_effect = lambda: {}
+            h.api_get('/api/status', {})
+            self.assertTrue(h.send_json.call_args.args[0]['data']['setup_storage'])
+            for endpoint in ('/api/settings', '/api/storage'):
+                h.api_get(endpoint, {})
+                response = h.send_json.call_args.args[0]['data']
+                self.assertEqual(response['access_mode'], 'startup')
+                self.assertEqual(response['system_version'], '1.2.1202')
+                self.assertTrue(response['picker_supported'])
+            with patch.object(server.core, 'find_ffmpeg', return_value=''):
+                h.api_post('/api/settings', {'output_dir':str(root / 'other')})
+                self.assertTrue(h.send_json.call_args.args[0]['data']['warnings'])
+                self.assertTrue(marker.exists())
+                self.assertFalse((root / 'other').exists())
+                h.api_post('/api/settings', {'output_dir':'folder'})
+                self.assertEqual(h.send_json.call_args.args[0]['data']['warnings'], [])
+                self.assertFalse(marker.exists())
+                self.assertTrue((root / 'downloads' / 'folder').is_dir())
+            marker.mkdir()
+            h.api_post('/api/storage/dismiss', {})
+            self.assertFalse(marker.exists())
+            self.assertEqual(h.state.settings.data['output_dir'], 'folder')
+
+
+class PersonalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.store = personal.Personal(self.root)
+        self.video = dict(id=42, type='video', title='示例', disk=True)
+
+    def test_users_and_episodes(self):
+        for ep in (1, 2, 2):
+            for action in ('like', 'collect'):
+                self.store.change('1', action, dict(self.video, ep=ep, enabled=True))
+        self.store.change('1', 'like', dict(self.video, type='post', enabled=True))
+        self.assertEqual(self.store.listing('1', 'likes', 1)['total'], 3)
+        self.assertEqual(self.store.listing('1', 'collects', 1)['total'], 1)
+        self.assertEqual(self.store.listing('2', 'likes', 1)['total'], 0)
+        self.store.change('1', 'like', dict(self.video, ep=1, enabled=False))
+        self.assertEqual(self.store.state('1', 'video', 42)['episodes'], [2])
+        self.assertTrue(self.store.state('1', 'video', 42)['collect'])
+        self.assertFalse(self.store.state('2', 'video', 42)['collect'])
+
+    def test_resume_restart_and_late_writes(self):
+        visit = self.store.change('1', 'view', self.video)
+        payload = dict(self.video, visit=visit, ep=2, time=16, duration=90)
+        self.assertTrue(self.store.change('1', 'progress', payload))
+        self.store = personal.Personal(self.root)
+        second = self.store.change('1', 'view', self.video)
+        self.assertFalse(self.store.change('1', 'progress', dict(payload,time=30)))
+        self.assertEqual(self.store.resumes('1'), [dict(id=42,ep=2,time=16)])
+        self.assertEqual(self.store.resumes('2'), [])
+        self.store.change('1', 'remove', self.video)
+        self.assertFalse(self.store.change('1', 'progress', dict(payload,visit=second)))
+        self.assertEqual(self.store.listing('1', 'history', 1)['total'], 0)
+
+    def test_paging_and_clear(self):
+        for i in range(1, 24):
+            self.store.change('1', 'view', dict(self.video, id=i))
+        self.store.change('2', 'view', self.video)
+        self.store.change('1', 'collect', dict(self.video, enabled=True))
+        self.assertEqual(len(self.store.listing('1','history',2)['items']), 3)
+        self.store.change('1','clear',dict(confirm=True))
+        self.assertEqual(self.store.listing('1','history',1)['total'], 0)
+        self.assertEqual(self.store.listing('2','history',1)['total'], 1)
+        self.assertTrue(self.store.state('1','video',42)['collect'])
+
+    def test_legacy_import_does_not_replace_new_progress(self):
+        self.store.change('1','view',self.video)
+        items = [dict(self.video,id=n,time=25,ep=3) for n in (42,43,44)]
+        self.assertEqual(self.store.change('1','import',dict(items=items)),2)
+        self.assertEqual(self.store.change('1','import',dict(items=items)),0)
+        self.assertEqual(self.store.state('1','video',42)['resume'],{})
+        self.assertEqual(self.store.state('1','video',43)['resume']['time'],25)
+
+    def test_title_search_paginates_filtered_results(self):
+        for i in range(1, 45):
+            title = '长夜 EP' + str(i) if i % 2 else '其他'
+            self.store.change('1', 'view', dict(self.video, id=i, title=title, cover='长夜 EP'))
+        self.store.change('2', 'view', dict(self.video, title='长夜 EP'))
+        self.store.change('1', 'collect', dict(self.video, title='长夜 EP', enabled=True))
+        results = self.store.listing('1', 'history', 99, '  夜 ep  ')
+        self.assertEqual((results['total'], results['page'], results['pages']), (22, 2, 2))
+        self.assertEqual([row['id'] for row in results['items']], [3, 1])
+        self.assertEqual(self.store.listing('1', 'history', 1, '  '), self.store.listing('1', 'history', 1))
+        self.assertEqual(self.store.listing('1', 'history', 9, '不存在'),
+                         dict(items=[], page=1, pages=1, total=0))
+
+    def test_personal_search_and_batch_routes(self):
+        from urllib.parse import urlencode
+        handler = server.AppHandler.__new__(server.AppHandler)
+        handler.state = Mock(personal=self.store)
+        handler.headers = {'X-Trim-Userid': '101'}
+        handler.send_json = Mock()
+        item = dict(self.video, title='100%_精彩', ep=3, enabled=True)
+        with patch.object(server, 'SOCKET_PATH', '/app.sock'):
+            for section, action in [('likes', 'like'), ('collects', 'collect'), ('history', 'view')]:
+                self.store.change('101', action, item)
+                self.store.change('101', action, dict(item, id=43, title='100分精彩'))
+                handler.path = '/api/personal/' + section + '?' + urlencode(dict(q='%_精彩', page=2))
+                handler.do_GET()
+                data = handler.send_json.call_args.args[0]['data']
+                self.assertEqual(data['total'], 1)
+                self.assertEqual(data['items'][0]['id'], 42)
+                handler.api_post('/api/personal/batch-remove', dict(section=section, items=[item]))
+                self.assertEqual(handler.send_json.call_args.args[0], dict(ok=True, data=1))
+
+    def test_batch_remove_user_section_and_episode_isolation(self):
+        first = dict(self.video, ep=1, enabled=True)
+        post = dict(first, type='post')
+        for owner in ('1', '2'):
+            for item in (first, dict(first, ep=2), post):
+                for action in ('like', 'view', 'collect'):
+                    self.store.change(owner, action, item)
+        batch = dict(section='likes', items=[first, first, post, dict(first, id=99)])
+        self.assertEqual(self.store.change('1', 'batch-remove', batch), 2)
+        self.assertEqual(self.store.change('1', 'batch-remove', batch), 0)
+        self.assertEqual(self.store.state('1', 'video', 42)['episodes'], [2])
+        self.assertEqual(self.store.listing('1', 'history', 1)['total'], 2)
+        self.assertEqual(self.store.listing('1', 'collects', 1)['total'], 2)
+        self.assertEqual(self.store.listing('2', 'likes', 1)['total'], 3)
+
+    def test_batch_remove_validates_and_rolls_back(self):
+        first = dict(self.video, ep=1, enabled=True)
+        self.store.change('1', 'like', first)
+        for selected in ([], [first] * 21, [first, self.video], [first, dict(first, id=-1)], [first, None]):
+            with self.assertRaises(personal.HGCoreError):
+                self.store.change('1', 'batch-remove', dict(section='likes', items=selected))
+            self.assertEqual(self.store.state('1', 'video', 42)['episodes'], [1])
+        with self.assertRaises(personal.HGCoreError):
+            self.store.change('1', 'batch-remove', dict(section='other', items=[first]))
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.file = self.root / "sample.mp4"
+        self.file.write_bytes(b"0123456789")
+        self.service = media.MediaService(lambda: self.root, slots=1)
+        self.token = self.service.grant("alice", self.file)
+
+    def test_invalid_proxy_log_hides_credentials(self):
+        messages = []
+        hg_site.HttpClient("", proxies=["bad://user:secret@localhost"], log=messages.append)
+        self.assertTrue(messages)
+        self.assertNotIn("secret", str(messages))
+
+    def request(self, header=None, owner="alice", method="GET"):
+        h = Mock(headers={"Range": header}, command=method, wfile=io.BytesIO())
+        self.service.serve(h, owner, self.token)
+        return h
+
+    def test_range(self):
+        for header, expected in [(None, b"0123456789"), ("bytes=2-4", b"234"),
+                                 ("bytes=8-", b"89"), ("bytes=-3", b"789")]:
+            h = self.request(header)
+            h.send_response.assert_called_once_with(206 if header else 200)
+            self.assertEqual(h.wfile.getvalue(), expected)
+        self.assertEqual(self.request(method="HEAD").wfile.getvalue(), b"")
+        for bad in ("bytes=99-", "bytes=-0", "bytes=4-1", "bytes=1-2,4-5"):
+            self.request(bad).send_response.assert_called_once_with(416)
+
+    def test_access(self):
+        self.request(owner="bob").send_error.assert_called_once_with(403)
+        self.file.write_bytes(b"changed")
+        self.request().send_error.assert_called_once_with(403)
+        with tempfile.TemporaryDirectory() as other:
+            outside = Path(other) / "other.mp4"
+            outside.touch()
+            with self.assertRaises(PermissionError):
+                self.service.grant("alice", outside)
+
+    def test_local_grant_renews_only_for_valid_reads(self):
+        expires = self.service.grants[self.token][0]
+        with patch.object(media.time, "monotonic", return_value=expires-10):
+            self.request(owner="bob")
+            self.request("bytes=100-")
+            self.assertEqual(self.service.grants[self.token][0], expires)
+            self.request("bytes=2-3")
+            self.assertGreater(self.service.grants[self.token][0], expires)
+        with patch.object(media.time, "monotonic", return_value=expires+1):
+            self.request("bytes=4-").send_response.assert_called_once_with(206)
+
+    def test_invalid_request_lengths_and_json(self):
+        from email.message import Message
+        for lengths, body in [(["-1"],b""), (["2","2"],b"{}"), (["1048577"],b""),
+                              (["2"],b"[]"), (["2"],b"{{")]:
+            handler = Mock(headers=Message(),rfile=io.BytesIO(body))
+            for length in lengths:
+                handler.headers["Content-Length"] = length
+            with self.assertRaises(server.core.HGCoreError):
+                server.AppHandler.read_json(handler)
+
+    def test_missing_gateway_identity_cannot_read_configuration_or_write(self):
+        handler = server.AppHandler.__new__(server.AppHandler)
+        handler.headers = {}
+        handler.path = "/app/huangguo/api/settings"
+        handler.send_json = Mock()
+        handler.state = Mock()
+        with patch.object(server,"SOCKET_PATH","/app.sock"):
+            handler.do_GET()
+            self.assertEqual(handler.send_json.call_args.args[1], 403)
+            handler.do_POST()
+            self.assertEqual(handler.send_json.call_args.args[1], 403)
+        handler.state.settings.public.assert_not_called()
+        handler.state.settings.save.assert_not_called()
+
+    def test_expiry(self):
+        with patch.object(media.time, "monotonic", return_value=10**12):
+            self.request().send_error.assert_called_once_with(403)
+            self.service.cleanup()
+            self.assertFalse(self.service.grants)
+
+    def test_disconnect(self):
+        with self.service.slots:
+            self.request().send_error.assert_called_once_with(503)
+        h = Mock(headers={}, command="GET")
+        h.wfile.write.side_effect = BrokenPipeError()
+        self.service.serve(h, "alice", self.token)
+        h.connection.settimeout.assert_called_once_with(15)
+        self.request().send_response.assert_called_once_with(200)
+
+    def test_prune(self):
+        files = [self.root / (c * 64 + ".jpg") for c in "abc"]
+        for i, p in enumerate(files):
+            p.write_bytes(b"abc")
+            stamp = 1 if not i else 2000000000 + i
+            os.utime(p, (stamp, stamp))
+        maintenance.prune(self.root, r"[a-f0-9]{64}\.jpg", 30, 3)
+        self.assertEqual(set(self.root.iterdir()), {self.file, files[2]})
+
+    def test_log_rotation(self):
+        job = Job("a"*12, "sync", "", {}, self.root)
+        job.log_path.write_bytes(b"x" * 1048576)
+        job.log("done")
+        self.assertTrue(job.log_path.with_suffix(".log.1").exists())
+        self.assertIn("done", job.log_path.read_text())
+
+    def test_gateway(self):
+        sock = self.root / "app.sock"
+        with patch.dict(os.environ, HUANGGUO_GATEWAY_GID=""), patch.object(os, "chmod") as mode:
+            server.bind_gateway(sock, Mock())
+            mode.assert_called_with(sock, 0o600)
+            os.environ["HUANGGUO_GATEWAY_GID"] = "123"
+            with patch.object(os, "chown", create=True) as group:
+                server.bind_gateway(sock, Mock())
+                group.assert_called_once_with(sock, -1, 123)
+                mode.assert_called_with(sock, 0o660)
+                mode.side_effect = PermissionError
+                factory = Mock()
+                with self.assertRaises(PermissionError):
+                    server.bind_gateway(sock, factory)
+                factory.return_value.server_close.assert_called_once()
+
+class PlaybackTests(unittest.TestCase):
+    def setUp(self):
+        import playback
+        self.pb = playback
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = Mock()
+        self.state.settings.output_root.return_value = self.root
+        self.state.settings.proxy_urls.return_value = []
+        self.state.media = media.MediaService(lambda: self.root)
+        self.service = playback.Playback(self.state)
+
+    def test_article_markup_is_ordered_and_preserves_full_text(self):
+        page = """<header>菜单</header><div class="hg-post-detail__body article-body">
+        <p>开头 &amp; 说明<br>下一段</p><img data-src="//pic.hfdqcn.cn/a.jpg" src="blank">
+        <script>ignored()</script><div class="post-video-player" data-video-index="2"></div>
+        <p>""" + "正文"*500 + """</p></div><footer>隐藏</footer>"""
+        result = hg_site.post_content(page, "https://example.org", page=True)
+        self.assertEqual([b["type"] for b in result["blocks"]], ["text","text","image","video","text"])
+        self.assertEqual(result["blocks"][0]["text"], "开头 & 说明")
+        self.assertEqual(result["blocks"][-1]["text"], "正文"*500)
+        self.assertEqual(result["images"], ["https://pic.hfdqcn.cn/a.jpg"])
+        self.assertEqual(result["video_indexes"], [2])
+
+    def test_article_stream_separate_from_series_and_bound_to_user(self):
+        client = self.state.get_client.return_value
+        client.base = "https://example.org"
+        client._api_post.return_value = {"videos":[{"index":3,"url":"https://example.org/demo.m3u8"}]}
+        source = hg_site.SiteClient.post_playback(client,42,3)
+        client._api_post.assert_called_once_with("/api/posts/42/playback", {})
+        client.post_playback.return_value = source
+        with patch.object(self.service, "prepare") as prepare:
+            result = self.service.start("alice",42,1,True,post_index=3)
+            self.assertEqual(result["kind"],"hls")
+            client.post_playback.assert_called_once_with(42,3)
+            client.playback.assert_not_called()
+            prepare.assert_called_once_with(client,source,source["url"])
+            self.service.release("bob",result["path"])
+            self.assertTrue(self.service.sessions)
+            self.service.release("alice",result["path"])
+            self.assertFalse(self.service.sessions)
+
+    def test_browser_scope_survives_restart_but_not_data_removal(self):
+        first = server.browser_scope(self.root)
+        self.assertEqual(first, server.browser_scope(self.root))
+        (self.root / "browser.id").unlink()
+        self.assertNotEqual(first, server.browser_scope(self.root))
+        (self.root / "browser.id").unlink()
+        (self.root / "config.json").write_text("{}")
+        self.assertEqual(server.browser_scope(self.root), "legacy")
+
+    def test_local_cover_matches_the_series_and_image_content(self):
+        folder = self.root / "Demo & 01"
+        folder.mkdir()
+        (folder / ".folder_id.txt").write_text("series:42")
+        (folder / "title_EP01.mp4").write_bytes(b"ftyp" + bytes(12000))
+        cover = folder / "Cover.JPG"
+        cover.write_bytes(b"not an image")
+        read = self.pb.local_cover
+        self.assertIsNone(read(self.root, "42", folder.name))
+        image = b"GIF89a" + bytes(80)
+        cover.write_bytes(image)
+        self.assertEqual(self.pb.local_series(self.root)[0]["cover_folder"], folder.name)
+        self.assertEqual(read(self.root, "42", folder.name), (image, "image/gif"))
+        self.assertIsNone(read(self.root, "42", "../" + folder.name))
+        self.assertIsNone(read(self.root, "43", folder.name))
+        (folder / ".folder_id.txt").write_text("post:42")
+        self.assertIsNone(read(self.root, "42", folder.name))
+
+    def test_downloads_are_bound_to_series_and_viewer(self):
+        for name, marker in (("demo", "series:42"), ("post", "post:42")):
+            folder = self.root / name
+            folder.mkdir()
+            (folder / ".folder_id.txt").write_text(marker)
+            (folder / "title_EP01.mp4").write_bytes(b"ftyp" + bytes(12000))
+            (folder / "title.part_EP02.mp4").write_bytes(b"ftyp" + bytes(12000))
+        self.assertEqual(len(self.pb.local_series(self.root)), 1)
+        self.assertEqual(list(self.pb.downloaded(self.root, 42)), [1])
+        result = self.service.start("alice", 42, 1, False)
+        self.assertEqual(result["kind"], "local")
+        self.state.get_client.assert_not_called()
+        self.service.release("bob", result["path"])
+        self.assertEqual(len(self.state.media.grants), 1)
+        self.service.release("alice", result["path"])
+        self.assertFalse(self.state.media.grants)
+
+    def test_nested_playlist_and_host_boundary(self):
+        url = "https://test.tjyyjk.cn/main.m3u8"
+        pl = self.pb.Playlist({"url": url}, "https://huangguoai.com")
+        data = pl.rewrite(url, b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\na.ts\na.ts')
+        self.assertEqual(data, b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="1"\n2\n2\n')
+        for bad in ("http://test.tjyyjk.cn/a", "https://localhost/a", "https://test.tjyyjk.cn:4430/a"):
+            with self.assertRaises(self.pb.HGCoreError):
+                pl.add(bad)
+
+    def test_gateway_identity_required(self):
+        handler = Mock(headers={})
+        with patch.object(server, "SOCKET_PATH", "/app.sock"):
+            self.assertFalse(server.AppHandler.viewer(handler))
+            handler.headers["X-Trim-Userid"] = "101"
+            self.assertEqual(server.AppHandler.viewer(handler), "101")
+
+    def test_online_authorization_and_cleanup(self):
+        client = self.state.get_client.return_value
+        client.base = "https://huangguoai.com"
+        client.playback.return_value = {"url": "https://test.tjyyjk.cn/main.m3u8"}
+        with patch.object(self.pb.Playlist, "fetch", return_value=(b"#EXTM3U", "test", None)):
+            result = self.service.start("alice", 42, 1, True)
+        token = result["path"].split("/")[2]
+        self.assertTrue(result["path"].endswith("/0.m3u8"))
+        h = Mock(headers={}, command="GET")
+        with patch.object(self.service.sessions[token][2], "fetch", return_value=(b"#EXTM3U", "application/vnd.apple.mpegurl", None)) as fetch:
+            self.service.serve(h, "alice", token, "0.m3u8")
+            fetch.assert_called_once_with("0", None)
+            h.wfile.write.assert_called_once_with(b"#EXTM3U")
+        self.service.serve(h, "bob", token, "0.m3u8")
+        h.send_error.assert_called_once_with(403)
+        self.service.release("alice", result["path"])
+        self.assertFalse(self.service.sessions)
+
+    def test_expired_certificate_survives_proxy_timeout(self):
+        import ssl
+        import urllib.error
+        pl = self.pb.Playlist({"url": "https://test.tjyyjk.cn/main.m3u8"}, "https://huangguoai.com", ["proxy"])
+        expired = ssl.SSLCertVerificationError("expired")
+        expired.verify_code = 10
+        with patch.object(self.pb.HttpClient, "_make_opener") as factory:
+            factory.return_value.open.side_effect = [urllib.error.URLError(expired), TimeoutError()]
+            with self.assertRaisesRegex(self.pb.HGCoreError, "test.tjyyjk.cn 证书已过期"):
+                pl.fetch("0", None)
+
+    def test_alternate_stream(self):
+        client = self.state.get_client.return_value
+        client.base = "https://huangguoai.com"
+        client.playback.return_value = {"url": "https://test.tjyyjk.cn/main.m3u8",
+                                        "alternatives": ["https://second.tjyyjk.cn/video.m3u8"]}
+        with patch.object(self.pb.Playlist, "fetch", side_effect=[
+                self.pb.HGCoreError("expired"), (b"#EXTM3U", "test", None)]):
+            result = self.service.start("alice", 42, 1, True)
+        token = result["path"].split("/")[2]
+        self.assertEqual(self.service.sessions[token][2].host, "second.tjyyjk.cn")
+
+    def test_cdn_exact_name_and_admin_configuration(self):
+        cdn = "yd-lphu-hls.bustvg.cn"
+        config = self.root / "media_hosts.txt"
+        config.write_text("extra.example.org\n*.example.com\n", encoding="utf-8")
+        pl = self.pb.Playlist({"url": "https://" + cdn + "/main.m3u8"},
+                              "https://huangguoai.com", hosts=self.pb.trusted_hosts(config))
+        self.assertEqual(pl.add("https://extra.example.org/key"), "1")
+        for host in ["other.bustvg.cn", cdn + ".invalid", "unknown.example.com", "localhost"]:
+            with self.assertRaises(self.pb.HGCoreError):
+                pl.add("https://" + host + "/video.ts")
+
+    def test_manual_codec_selection(self):
+        client = self.state.get_client.return_value
+        client.base = "https://huangguoai.com"
+        base = "https://yd-lphu-hls.bustvg.cn/"
+        lines = {"main": base + "avc.m3u8", "hevc": base + "hevc.m3u8"}
+        client.playback.return_value = {"url": lines["main"], "lines": lines}
+        with patch.object(self.pb.Playlist, "fetch", return_value=(b"#EXTM3U", "test", None)):
+            result = self.service.start("viewer", 42, 1, True, "hevc")
+            self.assertEqual(result["line"], "hevc")
+            self.assertEqual(result["available"], ["main", "hevc"])
+            token = result["path"].split("/")[2]
+            stream = self.service.sessions[token][2]
+            self.assertIn(lines["hevc"], stream.playlist.urls)
+            del lines["hevc"]
+            with self.assertRaises(self.pb.HGCoreError):
+                self.service.start("viewer", 42, 1, True, "hevc")
+
+    def test_refresh_keeps_segment_numbers(self):
+        first, second, changed = Mock(), Mock(), Mock()
+        first.initial = second.initial = (b"#EXTM3U\n#EXTINF:3,\n1", "test", None)
+        changed.initial = (b"#EXTM3U\n#EXTINF:8,\n1", "test", None)
+        renew = Mock(side_effect=[second, changed])
+        with patch.object(self.pb.time, "monotonic", return_value=0) as clock:
+            stream = self.pb.StreamSession(first, renew)
+            self.assertIs(stream.current(), first)
+            clock.return_value = 451
+            stream.fetch("1", None)
+            second.fetch.assert_called_once_with("1", None)
+            clock.return_value = 902
+            self.assertIs(stream.current(), second)
+            self.assertEqual(renew.call_count, 2)
+
+    def test_expired_segment_retries_once(self):
+        import urllib.error
+        old, fresh = Mock(), Mock()
+        old.initial = fresh.initial = (b"#EXTM3U\n#EXTINF:3,\n1", "test", None)
+        old.fetch.side_effect = urllib.error.HTTPError("https://test.invalid", 403, "", {}, None)
+        self.addCleanup(old.fetch.side_effect.close)
+        fresh.fetch.return_value = b"segment"
+        renew = Mock(return_value=fresh)
+        stream = self.pb.StreamSession(old, renew)
+        self.assertEqual(stream.fetch("1", None), b"segment")
+        self.assertTrue(old.fetch.side_effect.closed)
+        renew.assert_called_once()
+        fresh.fetch.side_effect = urllib.error.HTTPError("https://test.invalid", 403, "", {}, None)
+        self.addCleanup(fresh.fetch.side_effect.close)
+        with self.assertRaises(urllib.error.HTTPError):
+            stream.fetch("1", None)
+        renew.assert_called_once()
+
+    def test_missing_local_does_not_contact_site(self):
+        with self.assertRaisesRegex(self.pb.HGCoreError, "本地 MP4"):
+            self.service.start("alice", 42, 2, False, "local")
+        self.state.get_client.assert_not_called()
+
+
+class RouteTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Mock()
+        self.state.settings.data = {"base": ""}
+        self.routes = routes.Routes(self.state, Path(temp.name) / "routes.json")
+
+    def test_discovery_and_cache(self):
+        script = "var subdomains=['thu','bad.site'];var urls=['gcnvuvpqf.cc/','invalid.cc/']"
+        site = "https://thu.gcnvuvpqf.cc"
+        self.assertEqual(routes.mirrors(script), routes.SEEDS + [site])
+        self.routes.sites.extend([site, "https://other.invalid"])
+        self.routes.remember(site)
+        loaded = routes.Routes(self.state, self.routes.path)
+        self.assertEqual(loaded.candidates()[0], site)
+        self.assertNotIn("https://other.invalid", loaded.sites)
+
+    def test_reconnect_does_not_trigger_a_full_benchmark(self):
+        self.routes.measure = Mock()
+        self.routes.video = {"ok": True}
+        self.state.client_error = ""
+        self.routes.run("reconnect")
+        self.state.reset_client.assert_called_once_with(force=True)
+        self.routes.measure.assert_not_called()
+        self.assertFalse(self.routes.video)
+        self.assertFalse(self.routes.busy)
+
+    def test_speed_and_manual_failover(self):
+        slow, fast, failed = routes.SEEDS
+        self.routes.measure = {slow: 500, fast: 50, failed: None}.get
+        for preferred, expected in [("", fast), (slow, slow), (failed, fast)]:
+            self.state.settings.data["base"] = preferred
+            self.routes.run("speed")
+            self.state.use_site.assert_called_with(expected, preferred)
+
+    def test_video_status_belongs_to_site(self):
+        self.state.get_client.return_value = self.state.client
+        self.state.client.base = routes.SEEDS[0]
+        self.routes.test_video = Mock()
+        self.routes.run("video")
+        self.assertTrue(self.routes.status()["video"]["ok"])
+        self.state.client.base = routes.SEEDS[1]
+        self.assertEqual(self.routes.status()["video"], {})

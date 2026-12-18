@@ -1,0 +1,22 @@
+[
+  {
+    "stepTitle": "卸载应用",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_data_action",
+        "label": "保留或删除应用数据",
+        "initValue": "keep",
+        "options": [
+          {"label": "仅卸载，保留数据在原存储空间", "value": "keep"},
+          {"label": "删除应用数据，仅保留下载目录、文件夹标记和已下载的视频、图片及封面", "value": "delete"}
+        ],
+        "rules": [{"required": true, "message": "请选择如何处理应用数据"}]
+      },
+      {
+        "type": "tips",
+        "helpText": "删除操作不可恢复，会清除所有用户共用的配置、索引、任务及下载记录、日志和缓存，以及所有用户的喜欢、收藏、历史记录与续播进度。重装后各设备首次打开时清理旧续播进度、倍速和主题。"
+      }
+    ]
+  }
+]

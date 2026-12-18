@@ -1,0 +1,30 @@
+"use strict";
+function createPageState() {
+  return {
+    tab: "search",
+    modulePage: 1,
+    topicSlug: "",
+    jobsTimer: null,
+    statusTimer: null,
+    listRequest: 0,
+    modalRequest: 0,
+    statusRequest: 0,
+    jobsRequest: 0,
+    jobsLoading: false,
+    jobs: [],
+    jobFilter: "all",
+    featured: [],
+    featureIndex: 0,
+    browseMode: "home",
+    pendingActions: new Set(),
+    openLogs: new Set(),
+    logRequests: new Map(),
+    jobLogs: {},
+    finalLogs: new Set(),
+    logScroll: {},
+    settingsRequest: 0,
+    settingsLoaded: false,
+    dirtySettings: new Set(),
+    savingSettings: false,
+  };
+}

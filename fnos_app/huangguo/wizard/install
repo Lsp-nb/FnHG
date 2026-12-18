@@ -1,0 +1,26 @@
+[
+  {
+    "stepTitle": "下载目录与访问权限",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_storage_mode",
+        "label": "下载位置",
+        "initValue": "choose",
+        "options": [
+          {"label": "手动选择下载目录（推荐）", "value": "choose"},
+          {"label": "使用应用共享目录", "value": "default"}
+        ],
+        "rules": [{"required": true, "message": "请选择下载目录设置方式"}]
+      },
+      {
+        "type": "tips",
+        "helpText": "选择手动设置后，管理员首次打开应用时可选择文件夹并确认读写权限。使用应用共享目录时，文件保存到“应用文件 / huangguo / downloads”。保留数据重装会沿用原设置，不会移动文件。"
+      },
+      {
+        "type": "tips",
+        "helpText": "桌面入口默认仅管理员可见。安装后可在飞牛应用设置 → 常规 → 桌面访问中调整。普通用户可以在线浏览、播放并管理自己的记录。"
+      }
+    ]
+  }
+]

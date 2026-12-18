@@ -1,0 +1,7 @@
+* text=auto eol=lf
+fnos_app/huangguo/cmd/* text eol=lf
+*.sh text eol=lf
+*.PNG binary
+*.png binary
+*.min.js -text linguist-vendored
+*.min.mjs -text linguist-vendored

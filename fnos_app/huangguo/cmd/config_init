@@ -1,0 +1,5 @@
+#!/bin/bash
+
+LOG="${TRIM_PKGVAR:-/tmp}/config.log"
+echo "$(date '+%Y-%m-%d %H:%M:%S') config_init" >> "$LOG" 2>/dev/null || true
+exit 0

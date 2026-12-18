@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-role="__HG_ROLE__">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>飞牛黄果</title>
+  <script>
+    (function () {
+      try {
+        const scope = "__HG_BROWSER_SCOPE__";
+        const prefix = /^[a-f0-9]{32}$/.test(scope) ? "huangguo." + scope + "." : "";
+        window.hgStoragePrefix = prefix;
+        if (prefix) {
+          // Only touch keys belonging to this app on the shared fnOS origin.
+          for (let i = localStorage.length - 1; i >= 0; i--) {
+            const key = localStorage.key(i);
+            if (key && !key.startsWith(prefix) &&
+                /^(?:huangguo[.][a-f0-9]{32}[.])?(?:hg-theme|hg[.]art[.]volume|hg[.]rate|hg[.]search[.]history|hg[.]watch[.]recent|hg[.]watch[.](?:post[.][0-9]+[.])?[0-9]+)$/.test(key)) {
+              localStorage.removeItem(key);
+            }
+          }
+        }
+        var t = localStorage.getItem(prefix + "hg-theme");
+        document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <script>
+    (function () {
+      var p = location.pathname;
+      if (p.charAt(p.length - 1) !== "/") p += "/";
+      document.write('<base href="' + p + '">');
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.0.1">
+  <link rel="stylesheet" href="style.css?v=0.0.1">
+  <link rel="stylesheet" href="browse.css?v=0.0.1">
+  <link rel="stylesheet" href="catalog.css?v=0.0.1">
+  <link rel="stylesheet" href="cinema.css?v=0.0.1">
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true">
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M4 18h16l-2-3V9a6 6 0 0 0-12 0v6zM10 21h4M11 2h2"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path fill="#ff8a33" d="M11 1c3 6-5 7-3 13-2-1-3-3-3-5-6 12 5 15 9 14 9-2 9-12 4-17 0 2-1 4-2 4 1-4-2-8-5-9Z"/><path fill="#ffdb45" d="M13 12c1 5-5 4-4 8 1 5 10 3 7-4z"/></symbol>
+    <symbol id="i-nas" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 12h18M7 8h.5M7 16h.5M13 8h4M13 16h4"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.6 5.6a5.5 5.5 0 0 0-7.8 0L12 6.5l-.8-.9a5.5 5.5 0 1 0-7.8 7.8l8.6 8 8.6-8a5.5 5.5 0 0 0 0-7.8Z"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2 3.1 6.4 7 1-5 5 1.1 7-6.2-3.3-6.2 3.3 1.1-7-5-5 7-1Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-profile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="9" r="3"/><path d="M6 19a6 6 0 0 1 12 0"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 21V4m-8 8 8-8 8 8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24">
+      <circle cx="11" cy="11" r="7"></circle>
+      <path d="M20 20l-3.8-3.8"></path>
+    </symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24">
+      <path d="M4 20V10"></path><path d="M10 20V4"></path><path d="M16 20v-7"></path><path d="M22 20H2"></path>
+    </symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24">
+      <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+      <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+      <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+      <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+    </symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24">
+      <path d="M3 4v5h5M3.5 9a9 9 0 1 1 .4 7M12 7v5l3 2"/>
+    </symbol>
+    <symbol id="i-library" viewBox="0 0 24 24">
+      <rect x="3" y="3.5" width="7" height="7" rx="2"/><rect x="14" y="3.5" width="7" height="7" rx="2"/>
+      <rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14.5 17.5h6m-3-3v6"/>
+    </symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24">
+      <path d="M12 3v11m-4.5-4.5L12 14l4.5-4.5M3.5 14v2.5a4 4 0 0 0 4 4h9a4 4 0 0 0 4-4V14"/>
+    </symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24">
+      <path d="M9.8 2.9a4.4 4.4 0 0 1 4.4 0l4.9 2.8a4.4 4.4 0 0 1 2.2 3.8v5a4.4 4.4 0 0 1-2.2 3.8l-4.9 2.8a4.4 4.4 0 0 1-4.4 0l-4.9-2.8a4.4 4.4 0 0 1-2.2-3.8v-5a4.4 4.4 0 0 1 2.2-3.8Z"/>
+      <circle cx="12" cy="12" r="3.6"/>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24">
+      <path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24">
+      <path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z"></path>
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4"></circle>
+      <path d="M12 2v2"></path><path d="M12 20v2"></path><path d="M4.9 4.9l1.4 1.4"></path><path d="M17.7 17.7l1.4 1.4"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="M4.9 19.1l1.4-1.4"></path><path d="M17.7 6.3l1.4-1.4"></path>
+    </symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5zm9 0h5v16h-5z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4.9a2 2 0 0 1 3-1.7l12 7.1a2 2 0 0 1 0 3.4L9 20.8a2 2 0 0 1-3-1.7z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H15v-6H9v6H3Z"/></symbol>
+    <symbol id="art-0" viewBox="0 0 180 240" preserveAspectRatio="xMidYMid slice">
+      <circle cx="120" cy="115" r="37" fill="#fff4cf"/>
+      <path d="M0 119 29 95l32 32 22-9 23 13 21-7 32-23 21-6v145H0" fill="#322848" opacity=".35"/>
+      <path d="M0 102 34 123l19 3 49 34 40-24 38-7v112H0" fill="#261c37" opacity=".65"/>
+      <path d="M0 170q38-20 82 1l18-6 13-12 30-7 37-37v131H0" fill="#1f192b"/>
+      <path d="M0 155q41-8 79 6t61 18l-32 3 45 8-101 19 34-18-54 1 76-13Z" fill="#fdc795" opacity=".65"/>
+      <path d="m19 66 8 3 7-6m8 15 6 2 4-5m-36 9 4 2 3-4" stroke="#452844" fill="none"/>
+    </symbol>
+    <symbol id="art-1" viewBox="0 0 180 240" preserveAspectRatio="xMidYMid slice">
+      <circle cx="52" cy="100" r="38" fill="#d8f5ff" opacity=".9"/>
+      <path fill="#162941" opacity=".55" d="M0 147h15v-12h14v-14h17v36h24v-17h8v-17h18v21h14V96h6V70h2v26h9v35h9v-16h24v20h20v105H0Z"/>
+      <path fill="#10192a" d="M0 114h17v45h4v-9h21v27h28v-35h11v8h9v-45h13v53h39V92h28v54h10v94H0Z"/>
+      <path stroke="#ffd791" stroke-width="2" stroke-dasharray="3 4 1 8 2 2" d="M7 129v78m21-38v60m7-73v32m45-32v66m16-105v41m54-48v86m7-71v54m6-76v69"/>
+      <path d="M0 187q46-15 97 1t83-14" fill="none" stroke="#7de8ea" stroke-width="2"/>
+      <path d="m43 54 44-29m43 42 26-19" stroke="#dbfbff" opacity=".7"/>
+    </symbol>
+    <symbol id="art-2" viewBox="0 0 180 240" preserveAspectRatio="xMidYMid slice">
+      <circle cx="90" cy="131" r="48" fill="#ffc7cd"/>
+      <ellipse cx="90" cy="131" rx="93" ry="13" transform="rotate(-26 90 131)" stroke="#fff" stroke-width="2" fill="none"/>
+      <path fill="#fff" d="M26 92l2 7 7 2-7 2-2 7-2-7-7-2 7-2zm102-41 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM62 38l1 4 5 1-5 1-1 4-1-4-5-1 5-1z"/>
+      <path d="M0 178q38-22 81 4t99-8v66H0" fill="#312048"/>
+      <path d="M0 192q39 19 101-3t79-25v76H0" fill="#170f2a"/>
+    </symbol>
+  </svg>
+
+  <div class="app-shell">
+    <header class="site-head" id="site-head">
+      <div class="topbar">
+        <button class="site-brand" id="brand-home" aria-label="飞牛黄果首页">
+          <img src="fruit.svg?v=0.0.1" alt="" width="43" height="43">
+          <span><b>飞牛</b>黄果<small>fnOS Native</small></span>
+        </button>
+        <nav id="tabs" aria-label="主导航">
+          <button class="tab active" data-tab="search" aria-current="page">首页</button>
+          <button class="tab" data-tab="module" data-channel="original">黄果原创</button>
+          <button class="tab" data-tab="module" data-channel="duanju">AI短剧</button>
+          <button class="tab" data-tab="module" data-channel="manju">AI漫剧</button>
+          <button class="tab" data-tab="topics">专题</button>
+          <button class="tab" data-tab="rank">排行榜</button>
+          <button class="tab" data-tab="module" data-channel="chigua" id="blog-link">博客</button>
+          <button id="blog-toggle" aria-label="展开博客子菜单" aria-expanded="false" aria-controls="blog-options"><svg class="icon"><use href="#i-arrow"/></svg></button>
+          <button id="tasks-link">下载任务</button>
+        </nav>
+        <div id="blog-options" hidden>
+          <button data-view="gossip">黑料吃瓜</button>
+          <button data-view="reviews">短剧剧评</button>
+        </div>
+        <button class="channel-toggle" aria-label="展开频道" aria-controls="tabs" aria-expanded="false"><svg class="icon"><use href="#i-arrow"/></svg></button>
+        <button id="quick-library" aria-controls="quick-panel" aria-expanded="false">我的片库<i></i></button>
+        <button id="quick-search" aria-label="搜索剧名" aria-expanded="false" aria-controls="site-search"><svg class="icon"><use href="#i-search"/></svg><span>搜索短剧</span></button>
+        <div id="site-search" role="search">
+          <div class="query-box">
+            <input id="search-input" type="search" aria-label="搜索剧名" placeholder="搜索剧名" autocomplete="off" maxlength="200">
+            <button id="search-btn" aria-label="搜索"><svg class="icon"><use href="#i-search"/></svg></button>
+          </div>
+          <button id="search-close" aria-label="收起搜索">取消</button>
+          <div id="suggestions" hidden>
+            <div class="suggest-head"><b>搜索记录</b><button id="clear-search">清除</button><button id="dismiss-search" aria-label="关闭搜索">×</button></div>
+            <div id="search-history"></div>
+            <section id="suggest-hot"><b>热搜榜</b><div></div></section>
+            <section id="suggest-guess"><b>猜你喜欢</b><div></div></section>
+          </div>
+        </div>
+        <button id="quick-menu" aria-label="我的 NAS" title="我的 NAS" aria-controls="quick-panel" aria-expanded="false"><svg class="icon"><use href="#i-nas"/></svg><span>我的 NAS</span></button>
+        <button id="personal-button" aria-controls="panel-personal" aria-label="我的记录" title="我的记录"><svg class="icon" aria-hidden="true"><use href="#i-profile"/></svg></button>
+      </div>
+    </header>
+
+    <nav id="quick-panel" aria-label="片库和 NAS 功能" hidden>
+      <div id="quick-collection">
+        <button id="quick-downloaded"><svg class="nav-icon"><use href="#i-down"/></svg>已下载</button>
+        <button id="quick-history"><svg class="nav-icon"><use href="#i-clock"/></svg>历史记录</button>
+        <button class="tab" data-tab="recent"><svg class="nav-icon"><use href="#i-chart"/></svg>最近上新</button>
+        <button class="tab" data-tab="library"><svg class="nav-icon"><use href="#i-library"/></svg>本地库</button>
+      </div>
+      <div id="quick-nas">
+        <button class="tab" data-tab="jobs"><svg class="nav-icon"><use href="#i-tasks"/></svg><span>下载任务</span><span id="job-badge" class="badge hidden">0</span></button>
+        <button class="tab" data-tab="settings"><svg class="nav-icon"><use href="#i-settings"/></svg>设置</button>
+        <button id="theme-toggle"><svg class="nav-icon"><use href="#i-moon"/></svg><span>切换深色</span></button>
+        <button id="refresh-status"><svg class="nav-icon"><use href="#i-refresh"/></svg>刷新当前页</button>
+      </div>
+    </nav>
+    <main class="content">
+      <div class="content-inner">
+        <section class="panel" id="panel-personal" aria-labelledby="personal-title">
+          <div class="member-heading">
+            <button id="personal-back" aria-label="返回上一页" title="返回上一页"><svg class="icon"><use href="#i-arrow"/></svg></button>
+            <h2 id="personal-title">我的记录</h2>
+            <button id="member-refresh" aria-label="刷新记录" title="刷新记录"><svg class="icon"><use href="#i-refresh"/></svg></button>
+            <button id="member-manage" aria-expanded="false" aria-controls="member-batch">管理</button>
+          </div>
+          <div class="member-controls">
+            <nav id="member-tabs" aria-label="记录分类">
+              <button data-section="history"><svg class="icon"><use href="#i-clock"/></svg>历史记录</button>
+              <button data-section="likes"><svg class="icon"><use href="#i-heart"/></svg>我的喜欢</button>
+              <button data-section="collects"><svg class="icon"><use href="#i-star"/></svg>我的收藏</button>
+            </nav>
+            <form id="member-search" role="search" aria-label="在当前记录中搜索">
+              <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+              <input id="member-query" type="search" aria-label="按标题搜索记录" placeholder="搜索历史记录" maxlength="100" autocomplete="off" enterkeyhint="search">
+              <button type="button" id="member-reset" aria-label="清除搜索词" hidden>×</button>
+            </form>
+          </div>
+          <div class="member-bar">
+            <span id="member-count" role="status"></span>
+            <button id="personal-import" hidden>导入旧记录</button>
+            <div id="member-pages" hidden>
+              <button id="member-prev" aria-label="上一页"><svg class="icon"><use href="#i-arrow"/></svg></button>
+              <form id="member-top-jump">
+                <input id="member-page" type="number" min="1" aria-label="当前页码，输入后按回车跳转" inputmode="numeric" enterkeyhint="go" required>
+                <span id="member-total"></span>
+              </form>
+              <button id="member-next" aria-label="下一页"><svg class="icon"><use href="#i-arrow"/></svg></button>
+            </div>
+          </div>
+          <div id="member-batch" hidden>
+            <button id="member-all">全选本页</button>
+            <button id="personal-clear" hidden>清空历史</button>
+            <button id="member-remove" disabled>移除所选</button>
+            <button id="member-cancel">完成</button>
+          </div>
+          <p id="personal-error" role="alert"></p>
+          <div id="member-list"></div>
+          <nav id="member-bottom" aria-label="记录翻页" hidden>
+            <div id="member-numbers" class="catalog-pages"></div>
+            <form id="member-jump"><label>跳至 <input id="member-target" aria-label="页码" type="number" inputmode="numeric" min="1" required> 页</label><button>前往</button></form>
+          </nav>
+        </section>
+        <section class="panel active" id="panel-search" data-mode="home">
+          <div class="panel-head">
+            <div>
+              <button class="icon-btn" id="browse-back" aria-label="返回首页" hidden><svg class="icon"><use href="#i-arrow"/></svg></button>
+              <h2 id="browse-title">首页</h2>
+              <span id="browse-count"></span>
+            </div>
+            <button id="disk-btn" class="ghost">已下载</button>
+          </div>
+          <div id="search-tabs" class="catalog-tabs" hidden></div>
+          <button id="folder-warning" type="button" hidden>下载目录不可用，前往设置检查授权 ›</button>
+          <section id="spotlight" aria-label="首页轮播" aria-roledescription="轮播图" hidden>
+            <div id="feature-art" aria-hidden="true"></div>
+            <button class="slide-center" id="feature-play">
+              <span id="feature-cover"></span>
+              <span id="feature-rank"></span>
+              <span class="feature-copy">
+                <strong id="feature-title"></strong>
+                <span id="feature-meta"></span>
+                <span id="feature-stats"></span>
+                <span id="feature-desc"></span>
+                <span class="watch-now"><svg class="icon"><use href="#i-play"/></svg>立即观看</span>
+              </span>
+            </button>
+            <div class="feature-nav">
+              <button id="feature-prev" aria-label="上一部"><svg class="icon"><use href="#i-arrow"/></svg></button>
+              <button id="feature-next" aria-label="下一部"><svg class="icon"><use href="#i-arrow"/></svg></button>
+              <div class="filmstrip">
+                <button id="thumb-prev" aria-label="上一组缩略图"><svg class="icon"><use href="#i-arrow"/></svg></button>
+                <div id="feature-dots" role="group" aria-label="切换推荐"></div>
+                <button id="thumb-next" aria-label="下一组缩略图"><svg class="icon"><use href="#i-arrow"/></svg></button>
+              </div>
+            </div>
+          </section>
+          <div id="home-feed" hidden>
+            <div class="home-notice" role="region" aria-label="飞牛黄果公告">
+              <strong><svg class="icon"><use href="#i-bell"/></svg>公告</strong>
+              <div tabindex="0"><span>
+                <span>欢迎使用飞牛黄果，祝你追剧愉快！</span>
+                <span>点右上角人像图标，在「历史记录」里接着看。</span>
+                <span>长按画面可以临时加速，松开就恢复原来的倍速。</span>
+                <span>想跳过片头？在手机上双击画面右侧快进 10 秒，双击左侧就能快退。</span>
+                <span class="nas-only">下载到 NAS 的剧集可以在「我的片库」里的「已下载」中找到。</span>
+              </span></div>
+            </div>
+            <div id="tag-strip" hidden><h2>热门标签</h2><div id="hot-tags"></div></div>
+            <div id="home-sections"></div>
+          </div>
+          <div id="home-tools" role="group" aria-label="首页快捷操作" hidden>
+            <button type="button" id="recently-seen" aria-controls="panel-personal" aria-label="历史记录" title="历史记录"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>历史记录</span></button>
+            <button type="button" id="to-top" aria-label="回到顶部" title="回到顶部"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg><span>回到顶部</span></button>
+          </div>
+          <div id="search-results" class="grid"></div>
+          <nav id="search-pages" class="catalog-pages" aria-label="搜索翻页" hidden></nav>
+        </section>
+
+        <section class="panel site-list" id="panel-rank">
+          <div class="breadcrumbs"><button class="go-home">首页</button> / 排行榜</div>
+          <h2 class="rank-heading"><svg class="icon"><use href="#i-chart"/></svg><span id="rank-title">热播榜</span><small id="rank-note"></small></h2>
+          <div id="rank-tabs" class="catalog-tabs"></div>
+          <div id="rank-results" class="ranking"></div>
+        </section>
+
+        <section class="panel site-list" id="panel-module">
+          <div class="breadcrumbs"><button class="go-home">首页</button> / <span id="channel-crumb"></span></div>
+          <div class="channel-heading"><h2 id="channel-name"></h2><p id="channel-intro"></p></div>
+          <div id="channel-tabs" class="catalog-tabs"></div>
+          <h3 class="list-title" id="channel-title"></h3>
+          <div id="module-results" class="grid"></div>
+          <nav id="module-pages" class="catalog-pages" aria-label="栏目翻页" hidden></nav>
+        </section>
+        <section class="panel" id="panel-recent">
+          <div class="panel-head">
+            <div>
+              <h2>最近更新</h2>
+              <p class="panel-sub">各模块最新内容，按更新时间排序</p>
+            </div>
+            <div class="row">
+              <select id="recent-limit" aria-label="每个模块显示的条数">
+                <option value="30">每模块 30</option>
+                <option value="50" selected>每模块 50</option>
+                <option value="100">每模块 100</option>
+              </select>
+              <button id="recent-refresh" class="icon-btn" title="刷新" aria-label="刷新最近更新">
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+              </button>
+            </div>
+          </div>
+          <div id="recent-results" class="grid"></div>
+        </section>
+
+        <section class="panel site-list" id="panel-topics">
+          <div class="breadcrumbs"><button class="go-home">首页</button> / 专题</div>
+          <div class="topic-heading">
+            <button id="topics-back" class="ghost hidden">返回专辑</button>
+            <h2 id="topic-title">AI成人短剧专题</h2>
+            <p id="topic-summary">按题材浏览短剧和漫剧专辑</p>
+          </div>
+          <div id="topics-results" class="grid topic-grid"></div>
+          <nav id="topic-pages" class="catalog-pages" aria-label="专题翻页" hidden></nav>
+        </section>
+
+        <section class="panel" id="panel-library">
+          <div class="panel-head">
+            <div>
+              <h2>本地库</h2>
+              <p class="panel-sub">离线搜索已同步的站点数据</p>
+            </div>
+            <div class="lib-sync" role="group" aria-label="同步本地库">
+              <button id="lib-sync-inc" class="ghost">增量同步</button>
+              <button id="lib-sync-detail" class="ghost">增量+详情</button>
+              <button id="lib-sync-full" class="ghost">全量同步</button>
+            </div>
+          </div>
+          <form id="lib-search" role="search" aria-label="本地库">
+            <input id="lib-input" type="search" enterkeyhint="search" aria-label="搜索本地库" placeholder="标题 / 简介 / 标签">
+            <select id="lib-module" aria-label="筛选模块">
+              <option value="">全部模块</option>
+              <option value="duanju">AI 短剧</option>
+              <option value="manju">AI 漫剧</option>
+              <option value="original">原创</option>
+              <option value="topics">专题</option>
+            </select>
+            <input id="lib-score" type="number" inputmode="decimal" min="0" max="10" step="0.1" aria-label="最低分（0 到 10）" placeholder="最低分">
+            <button id="lib-btn" type="submit" class="primary">查询</button>
+          </form>
+          <div id="lib-stats" class="stats"></div>
+          <div id="lib-results" class="grid"></div>
+        </section>
+
+        <section class="panel" id="panel-jobs">
+          <div class="panel-head">
+            <div>
+              <h2>下载任务</h2>
+              <p class="panel-sub">查看下载和同步进度、日志与历史任务</p>
+            </div>
+            <div class="history-tools">
+              <button class="ghost" id="clear-history" disabled>清空记录</button>
+              <button id="jobs-refresh" class="icon-btn" title="刷新" aria-label="刷新任务">
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+              </button>
+            </div>
+          </div>
+          <div id="job-filters" aria-label="按任务状态筛选" role="group">
+            <button id="jobs-all" aria-pressed="true">全部 <span id="count-all"></span></button>
+            <button id="jobs-active" aria-pressed="false">进行中 <span id="count-active"></span></button>
+            <button id="jobs-done" aria-pressed="false">已完成 <span id="count-done"></span></button>
+            <button id="jobs-incomplete" aria-pressed="false">未完成 <span id="count-incomplete"></span></button>
+          </div>
+          <div id="jobs-list" class="jobs"></div>
+        </section>
+
+        <section class="panel" id="panel-settings">
+          <div class="panel-head">
+            <div>
+              <h2>设置 <span id="app-version"></span></h2>
+              <p class="panel-sub">站点、代理、输出目录与运行参数</p>
+            </div>
+          </div>
+
+          <form id="settings-form" class="settings-form">
+            <section class="settings-section" id="storage-section" aria-labelledby="storage-heading">
+              <h3 id="storage-heading">下载目录</h3>
+              <div class="settings-card storage-card">
+                <div id="storage-welcome" hidden>
+                  <strong>选择你的下载位置</strong>
+                  <p>在飞牛中确认目录权限，再点「保存目录」。原有文件不会移动。</p>
+                  <button type="button" class="ghost" id="storage-later">保留当前设置</button>
+                </div>
+                <div class="storage-tools">
+                  <button type="button" class="primary" id="storage-pick"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg>选择并授权</button>
+                  <button type="button" class="ghost" id="storage-refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新授权</button>
+                </div>
+                <p id="storage-note" class="help" role="status">选择有读写权限的文件夹，或直接使用应用共享目录。</p>
+                <div id="allowed-roots" class="root-list" role="group" aria-label="可用输出目录"></div>
+                <label class="wide">输出目录
+                  <input name="output_dir" autocapitalize="none" spellcheck="false" placeholder="留空使用应用共享目录" aria-describedby="storage-note output-error">
+                  <span id="output-error" role="alert" hidden></span>
+                </label>
+                <div class="storage-actions">
+                  <button type="button" class="ghost" id="storage-default">使用默认目录</button>
+                  <button type="button" class="primary" id="storage-save">保存目录</button>
+                </div>
+              </div>
+            </section>
+            <section class="settings-section" aria-labelledby="permission-heading">
+              <h3 id="permission-heading">飞牛权限</h3>
+              <div class="settings-card permission-card">
+                <div><strong>桌面访问</strong>
+                  <p class="help">在「常规」中选择仅管理员或设备内所有用户。普通用户可以在线播放和管理个人记录。</p>
+                  <p class="help">在「可访问文件」中调整读写权限或移除目录。</p>
+                </div>
+                <button id="fn-settings" type="button" class="ghost">飞牛应用设置<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+                <p id="fn-settings-note" role="status" hidden></p>
+              </div>
+            </section>
+            <div class="settings-section">
+              <h3>站点线路</h3>
+              <div class="settings-card route-card">
+                <div id="route-current">正在读取站点…</div>
+                <div id="route-video" role="status">视频源尚未检测</div>
+                <div class="route-buttons">
+                  <button type="button" class="ghost" id="route-refresh">刷新线路</button>
+                  <button type="button" class="ghost" id="route-speed">全部测速</button>
+                  <button type="button" class="ghost" id="route-video-test">检测视频</button>
+                </div>
+                <p id="route-note" class="help" role="status"></p>
+                <label for="route-select">优先站点
+                  <select id="route-select"><option value="">自动选择最快线路</option></select>
+                </label>
+                <details><summary>查看测速结果</summary><div id="route-results"></div></details>
+                <p class="help">测速由 NAS 执行。启动时及每 6 小时更新镜像。指定站点不可用时自动尝试其他线路。</p>
+                <button type="submit" class="primary">保存全部设置</button>
+              </div>
+            </div>
+            <div class="settings-section">
+              <h3>网络</h3>
+              <div class="settings-card">
+                <label>站点地址
+                  <input name="base" inputmode="url" spellcheck="false" autocapitalize="none" placeholder="留空自动选择，或填写站点地址">
+                </label>
+                <label class="wide">代理
+                  <textarea name="proxies" rows="3" spellcheck="false" autocapitalize="none" placeholder="http://127.0.0.1:7890&#10;socks5://127.0.0.1:1080"></textarea>
+                  <span class="help">每行一个，按顺序尝试；支持 http://、https://、socks5://、socks5h://。最后会自动尝试直连。</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h3>下载与同步</h3>
+              <div class="settings-card">
+                <label>ffmpeg 路径
+                  <input name="ffmpeg" autocapitalize="none" spellcheck="false" placeholder="/usr/bin/ffmpeg，留空自动检测">
+                </label>
+                <div class="settings-row">
+                  <label>库详情并发
+                    <input name="workers" type="number" min="1" max="16">
+                    <span class="help">仅用于同步库详情，下载仍串行执行。</span>
+                  </label>
+                  <label>重试
+                    <input name="retries" type="number" min="0" max="10">
+                  </label>
+                  <label>超时(秒)
+                    <input name="timeout" type="number" min="5" max="120">
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-actions">
+              <button type="submit" class="primary">保存设置</button>
+              <button type="button" id="settings-refresh" class="ghost">重新连接</button>
+            </div>
+            <section class="settings-section">
+              <h3>运行状态</h3>
+              <dl id="settings-status" class="settings-status"></dl>
+            </section>
+          </form>
+
+          <div class="tips">
+            <p>下载文件默认保存在共享目录的 <code>huangguo/downloads</code> 下。</p>
+            <p>下载前会扫描已有剧集目录，只补缺失集数。</p>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="详情">
+      <button id="modal-close" class="modal-close" aria-label="关闭">×</button>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <dialog id="history-dialog" aria-labelledby="history-title" aria-describedby="history-note">
+    <h3 id="history-title"></h3>
+    <p id="history-note">记录和对应日志将永久删除。排队中、运行中和正在取消的任务会保留，已下载文件不受影响。</p>
+    <form method="dialog">
+      <button class="ghost" value="cancel" autofocus>取消</button>
+      <button id="history-confirm" value="remove">确认删除</button>
+    </form>
+  </dialog>
+
+  <div role="status" id="toast" class="toast hidden"></div>
+  <script src="state.js?v=0.0.1"></script>
+  <script src="hls.min.js?v=1.6.15"></script>
+  <script src="inline.js?v=0.0.1"></script>
+  <script src="orientation.js?v=0.0.1"></script>
+  <script src="artplayer.min.js?v=5.4.0"></script>
+  <script src="art-bridge.js?v=0.0.1"></script>
+  <script src="player.js?v=0.0.1"></script>
+  <script src="fn-access.js?v=0.0.1"></script>
+  <script src="app.js?v=0.0.1"></script>
+</body>
+</html>
+

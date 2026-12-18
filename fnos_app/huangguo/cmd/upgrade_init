@@ -1,0 +1,6 @@
+#!/bin/bash
+
+LOG="${TRIM_PKGVAR:-/tmp}/upgrade.log"
+mkdir -p "${TRIM_PKGVAR:-/tmp}" 2>/dev/null || true
+echo "$(date '+%Y-%m-%d %H:%M:%S') upgrade_init ${TRIM_OLD_APPVER:-} -> ${TRIM_APPVER:-}" >> "$LOG" 2>/dev/null || true
+exit 0

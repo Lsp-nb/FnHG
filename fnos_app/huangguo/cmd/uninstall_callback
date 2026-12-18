@@ -1,0 +1,29 @@
+#!/bin/bash
+# Missing or unknown choices always preserve data.
+[[ ${wizard_data_action:-keep} == delete ]] || exit 0
+set -eu
+fail() {
+  echo "无法安全清理黄果应用数据，请检查应用数据目录及权限。" >&2
+  exit 1
+}
+[[ ${TRIM_APPNAME:-huangguo} == huangguo && ${TRIM_PKGVAR:-} == /* ]] || fail
+cd -P -- "$TRIM_PKGVAR" || fail
+case "$PWD" in
+  */@appdata/huangguo|/var/apps/huangguo/var) ;;
+  *) fail ;;
+esac
+# Never traverse a redirected cache or log directory. Downloads may also live here.
+for dir in logs cache cache/images; do
+  [[ ! -L "$dir" ]] || fail
+done
+shopt -s nullglob
+for path in logs/*.log logs/*.log.1 cache/images/*; do
+  [[ "$path" =~ ^logs/[0-9a-f]{12}\.log(\.1)?$ || "$path" =~ ^cache/images/[0-9a-f]{64}\.(jpg|jpeg|png|gif|webp|bmp|bin)$ ]] || continue
+  rm -f -- "$path" || fail
+done
+if [[ -d .choose-download-dir ]]; then
+  rmdir -- .choose-download-dir || fail
+fi
+rm -f -- browser.id personal.sqlite3 personal.sqlite3-journal install-dir config.log config.json jobs.json routes.json media_hosts.txt library.json library.json.tmp \
+  download_records.json download_records.json.tmp app.log app.log.1 install.log upgrade.log \
+  uninstall.log app.pid ready || fail

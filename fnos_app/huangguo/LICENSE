@@ -1,0 +1,31 @@
+飞牛黄果 · 软件许可说明
+
+本软件采用 MIT 许可证。您可以使用、修改和分发本软件，复制或分发软件或其实质性部分时须保留版权和许可声明。软件按现状提供，不附带担保。完整条款见下方英文原文。
+
+本许可仅适用于软件，不授予第三方媒体内容的使用权。随附的 ArtPlayer、hls.js 和 Mediabunny 分别适用各自的许可，详见 app/www/artplayer.LICENSE、app/www/hls.LICENSE 和 app/www/mediabunny.LICENSE。飞牛 SDK 的来源见 app/www/trim-app.NOTICE。
+
+使用提示
+
+请仅访问和保存有权使用的内容。应用会联网获取站点、测速，并向相关站点或配置的代理发送搜索、播放和下载请求。配置、任务和下载库由管理员管理。历史记录、喜欢、收藏和续播进度按飞牛用户保存在 NAS 上。主题和倍速保存在浏览器中。
+
+MIT License
+
+Copyright (c) 2026 Demon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

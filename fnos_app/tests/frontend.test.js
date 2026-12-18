@@ -1,0 +1,1004 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const vm = require("node:vm");
+
+const www = join(__dirname, "../huangguo/app/www");
+const script = new vm.Script(readFileSync(join(www, "state.js"), "utf8") + "\n" + readFileSync(join(www, "app.js"), "utf8"), { filename: "app.js" });
+const html = readFileSync(join(www, "index.html"), "utf8");
+
+// Only model the DOM operations used by the event handlers under test.
+class Element {
+  textContent = "";
+  value = "";
+  dataset = {};
+  style = {};
+  children = [];
+  nodes = {};
+  events = {};
+  scrollTop = 0;
+  classList = {
+    contains: (key) => !!this.classList[key],
+    add: (key) => this.classList[key] = true,
+    remove: (key) => this.classList[key] = false,
+    toggle: (key, on) => this.classList[key] = on,
+  };
+  getAttribute() { return null; }
+  setAttribute() {}
+  addEventListener(type, fn) { this.events[type] = fn; }
+  removeEventListener(type, fn) { if (this.events[type] === fn) delete this.events[type]; }
+  fire(type = "click", target = this) { this.events[type]({ target, preventDefault() {} }); }
+  appendChild(el) { this.children.push(el); }
+  querySelector(key) { return this.nodes[key] ||= new Element(); }
+  querySelectorAll(key) {
+    return this.children.map((el) => el.nodes[key]).filter(Boolean);
+  }
+  get innerHTML() { return this.html; }
+  set innerHTML(value) {
+    this.html = value;
+    this.children = [];
+    this.nodes = {};
+    const log = value.match(/data-job-id="([^"]+)"><pre>([\s\S]*?)<\/pre>/);
+    if (log) {
+      const panel = this.querySelector(".job-log-panel");
+      panel.dataset.jobId = log[1];
+      panel.querySelector("pre").textContent = log[2];
+    }
+  }
+}
+
+function app({mobile = false, FnAccess} = {}) {
+  const document = new Element();
+  document.documentElement = new Element();
+  document.visibilityState = "visible";
+  document.createElement = () => new Element();
+  const $ = (id) => document.querySelector("#" + id);
+  const tabs = {};
+  for (const [, name] of html.matchAll(/data-tab="(\w+)"/g)) {
+    const el = tabs[name] = new Element();
+    el.dataset.tab = name;
+  }
+  const sections = {};
+  for (const [, name] of html.matchAll(/data-section="([a-z]+)"/g)) {
+    sections[name] = new Element();
+    sections[name].dataset.section = name;
+  }
+  document.querySelectorAll = (sel) => sel === ".tab" ? Object.values(tabs) : sel === "#member-tabs button" ? Object.values(sections) : [];
+  const form = $("settings-form");
+  form.elements = {};
+  for (const [, name] of html.matchAll(/<(?:input|textarea) name="(\w+)"/g)) {
+    form.elements[name] = Object.assign(new Element(), { name });
+  }
+  const requests = [], timers = {};
+  script.runInNewContext({
+    FnAccess,
+    matchMedia(query) { return {matches:mobile && query.includes("max-width")}; },
+    localStorage: { getItem: key => key === "hg.watch.42" ? JSON.stringify({ ep: 3, time: 15 }) : null },
+    document, location: { pathname: "/hg/" }, setTimeout() {}, clearTimeout() {}, confirm: () => true,
+    setInterval(fn, ms) { timers[ms] = fn; },
+    fetch(url, opts) {
+      return new Promise((resolve) => requests.push({ url, method: opts.method || "GET", body: opts.body, resolve }));
+    },
+  });
+  function take(path, method = "GET") {
+    const index = requests.findIndex((r) => r.url === "/hg/api" + path && r.method === method);
+    assert.notEqual(index, -1, method + " " + path);
+    const [request] = requests.splice(index, 1);
+    return async (data, error) => {
+      request.resolve({ ok: !error, json: async () => ({ ok: !error, data, error }) });
+      await new Promise(setImmediate);
+    };
+  }
+  return { $, form, take, requests, sections, tab: (name) => tabs[name].fire(), tick: timers[3000] };
+}
+
+test("人像入口打开独立记录页，按栏目和页码加载，迟到的请求不会覆盖新列表", async () => {
+  assert.doesNotMatch(html, /personal-dialog|personal-short|personal-label/);
+  assert.match(html,/id="personal-button"[^>]*aria-controls="panel-personal"[^>]*><svg/);
+  const { $, sections, take } = app({mobile:true});
+  const tick = () => new Promise(setImmediate);
+  $("personal-button").fire();
+  await tick();
+  const delayed = take("/personal/history?page=1");
+  sections.likes.fire();
+  await tick();
+  await take("/personal/likes?page=1")({items:[],total:0,pages:1,page:1});
+  await delayed({items:[],total:30,pages:2,page:1});
+  assert.match($("member-list").innerHTML,/还没有喜欢/);
+  assert.equal($("member-pages").hidden,true);
+  sections.history.fire();
+  await tick();
+  const item = {type:"video",id:42,ep:4,time:8,duration:60,title:"<剧名>",stamp:Date.now()};
+  await take("/personal/history?page=1")({items:[item],total:1053,pages:53,page:1});
+  assert.equal($("member-page").max,53);
+  $("member-page").value="50";
+  $("member-top-jump").fire("submit");
+  await tick();
+  await take("/personal/history?page=50")({items:[item],total:1053,pages:53,page:50});
+  assert.equal($("member-target").value,50);
+  assert.match($("member-list").children[0].children[0].innerHTML,/&lt;剧名&gt;.*第 4 集.*0:08/);
+  $("member-query").value="  剧 &  ";
+  $("member-search").fire("submit");
+  await tick();
+  await take("/personal/history?page=1&q="+encodeURIComponent("剧 &"))({items:[item],total:1,pages:1,page:1});
+  assert.equal($("personal-clear").hidden,true);
+  assert.equal($("member-pages").hidden,true);
+  $("member-reset").fire();
+  await tick();
+  await take("/personal/history?page=1")({items:[item],total:1053,pages:53,page:1});
+  assert.equal($("personal-clear").hidden,false);
+});
+
+test("记录管理只能移除选中项，保留喜欢的具体集数，最后一页删空可回到上一页", async () => {
+  const { $, sections, take, requests } = app();
+  const tick = () => new Promise(setImmediate);
+  $("personal-button").fire();
+  sections.likes.fire();
+  await tick();
+  const items = [2,5].map(ep => ({type:"video",id:42,ep,title:"同剧不同集",stamp:42}));
+  await take("/personal/likes?page=1")({items,total:22,pages:2,page:1});
+  $("member-next").fire();
+  await tick();
+  await take("/personal/likes?page=2")({items,total:22,pages:2,page:2});
+  $("member-manage").fire();
+  $("member-all").fire();
+  $("member-list").children[0].children[0].onclick();
+  assert.match($("member-remove").textContent,/取消喜欢.*1/);
+  $("member-list").children[0].children[0].onclick();
+  $("member-remove").fire();
+  const body = JSON.parse(requests.find(r=>r.url.endsWith("/personal/batch-remove")).body);
+  assert.deepEqual(body,{section:"likes",items:[{type:"video",id:42,ep:5},{type:"video",id:42,ep:2}]});
+  await take("/personal/batch-remove","POST")(2);
+  await take("/personal/likes?page=2")({items:[],total:20,pages:1,page:1});
+  assert.equal($("member-batch").hidden,true);
+  assert.equal($("member-target").value,1);
+});
+
+test("移除底部菜单后，顶部仍能进入片库、设置和任务并显示任务数", async () => {
+  assert.doesNotMatch(html, /app-footer|utility-nav|id="discover"/);
+  const panel = html.match(/<nav id="quick-panel"[\s\S]*?<\/nav>/)[0];
+  for (const key of ["library","recent","settings","jobs"]) assert.ok(panel.includes('data-tab="' + key + '"'));
+  for (const id of ["job-badge","theme-toggle","refresh-status"]) assert.ok(panel.includes('id="' + id + '"'));
+  const { $, take, tab } = app();
+  $("quick-panel").style.setProperty = () => {};
+  $("quick-library").fire();
+  assert.equal($("quick-nas").hidden, true);
+  $("quick-downloaded").fire();
+  await take("/downloaded")([]);
+  assert.equal($("quick-panel").hidden, true);
+  $("quick-menu").fire();
+  assert.equal($("quick-nas").hidden, false);
+  tab("jobs");
+  await take("/jobs")([{id:"a",status:"running"}]);
+  assert.equal($("quick-panel").hidden, true);
+  assert.equal($("quick-menu").dataset.busy, "true");
+  assert.equal(Number($("job-badge").textContent), 1);
+});
+
+test("搜索忽略旧成功和失败响应，清空关键词使在途请求失效", async () => {
+  const { $, take } = app();
+  const search = (q) => { $("search-input").value = q; $("search-btn").fire(); };
+  const box = $("search-results");
+  search("a"); search("b"); search("c");
+  await take("/search?q=c&page=1")({ items: [{ title: "最新" }] });
+  await take("/search?q=b&page=1")(null, "旧错误");
+  await take("/search?q=a&page=1")({ items: [] });
+  assert.match(box.children[0].innerHTML, /最新/);
+  search("d"); search("");
+  await take("/search?q=d&page=1")({ items: [] });
+  assert.match(box.innerHTML, /输入关键词/);
+});
+
+test("专题返回后忽略旧内容和提示", async () => {
+  const { $, tab, take } = app();
+  tab("topics");
+  await take("/topics")([{ slug: "one", title: "专题一" }]);
+  $("topics-results").children[0].fire();
+  $("topics-back").fire();
+  await take("/topics")([]);
+  await take("/topic?slug=one&page=1")([]);
+  assert.match($("topics-results").innerHTML, /没有专题/);
+  assert.equal($("toast").textContent, "");
+});
+
+test("视频与图文详情共用弹窗，关闭后迟到的响应不能重开", async () => {
+  const { $, tab, take } = app();
+  tab("recent");
+  await take("/recent?limit=")([{ id: 1 }, { id: 2, type: "image" }]);
+  const [, videos, , posts] = $("recent-results").children;
+  videos.children[0].fire(); posts.children[0].fire();
+  await take("/post?id=2")({ id: 2, title: "新详情" });
+  await take("/detail?id=1")(null, "已过期");
+  assert.match($("modal-body").innerHTML, /新详情/);
+  posts.children[0].fire();
+  $("modal-close").fire();
+  await take("/post?id=2")({ title: "已关闭" });
+  assert.equal($("modal").classList.hidden, true);
+  assert.equal($("modal-body").innerHTML, "");
+});
+
+test("吃瓜正文保留长文本和全部图片，按原文顺序插入视频并转义文本", async () => {
+  const { $, tab, take } = app();
+  tab("recent");
+  await take("/recent?limit=")([{ id: 7, type: "image" }]);
+  $("recent-results").children[1].children[0].fire();
+  const images = Array.from({ length: 14 }, (_, i) => "https://pic.hfdqcn.cn/" + i + ".jpg");
+  await take("/post?id=7")({
+    id: 7, title: "文章", images,
+    blocks: [
+      { type: "text", text: "文".repeat(500) + "<script>" },
+      ...images.map(url => ({ type: "image", url })),
+      { type: "video", index: 2 },
+      { type: "text", text: "末段" },
+    ],
+  });
+  const html = $("modal-body").innerHTML;
+  assert.ok(html.includes("文".repeat(500) + "&lt;script&gt;"));
+  assert.equal((html.match(/<img /g) || []).length, 14);
+  assert.ok(html.includes("13.jpg"));
+  assert.ok(html.indexOf('data-index="2"') > html.indexOf("13.jpg"));
+  assert.ok(html.indexOf("末段") > html.indexOf('data-index="2"'));
+});
+
+test("本地库表单查询保留筛选条件，区分无内容和未匹配", async () => {
+  const { $, tab, take } = app({mobile: true});
+  tab("library");
+  await take("/library?q=&module=&min_score=0&limit=100")({ stats: { series_count: 0 }, items: [] });
+  assert.match($("lib-results").innerHTML, /请先同步/);
+  $("lib-input").value = "A&B";
+  $("lib-module").value = "duanju";
+  $("lib-score").value = "7.5";
+  $("lib-search").fire("submit");
+  await take("/library?q=A%26B&module=duanju&min_score=7.5&limit=100")({ stats: { series_count: 8 }, items: [] });
+  assert.match($("lib-results").innerHTML, /没有匹配/);
+});
+
+test("读取、切页、选择目录和保存期间的编辑均保留草稿", async () => {
+  const { $, tab, take, form, requests } = app();
+  const { base, output_dir, proxies } = form.elements;
+  tab("settings");
+  const old = take("/settings");
+  tab("search"); tab("settings");
+  base.value = "draft";
+  form.fire("input", base);
+  await take("/settings")({ base: "server", proxies: ["p"], allowed_roots: ["/new"] });
+  await old({ base: "old" });
+  assert.equal(base.value, "draft");
+  assert.equal(proxies.value, "p");
+  $("allowed-roots").children[0].fire();
+  tab("search"); tab("settings");
+  assert.equal(output_dir.value, "/new");
+  form.fire("submit");
+  base.value = "edited again";
+  form.fire("input", base);
+  await take("/settings", "POST")({});
+  tab("search"); tab("settings");
+  assert.equal(requests.some((r) => r.url.endsWith("/settings")), false);
+  assert.equal(base.value, "edited again");
+  form.fire("submit");
+  await take("/settings", "POST")({});
+  tab("search"); tab("settings");
+  await take("/settings")({ base: "saved" });
+  assert.equal(base.value, "saved");
+});
+
+test("日志展开时继续刷新进度，慢日志不阻塞轮询，滚动位置保留", async () => {
+  const { $, tab, take, tick } = app();
+  const jobs = (done) => [{ id: "a", status: "running", progress: { done, total: 10 } }];
+  const row = () => $("jobs-list").children[0];
+  const panel = () => row().querySelector(".job-log-panel");
+  tab("jobs");
+  await take("/jobs")(jobs(1));
+  row().querySelector(".log-toggle").fire();
+  await take("/jobs/a")({ logs: ["开始"] });
+  panel().scrollTop = 75;
+  tick();
+  await take("/jobs")(jobs(2));
+  const slow = take("/jobs/a");
+  tick();
+  await take("/jobs")(jobs(3));
+  assert.match(row().innerHTML, /3\/10/);
+  assert.equal(panel().scrollTop, 75);
+  panel().scrollTop = 91;
+  $("jobs-refresh").fire();
+  await take("/jobs")(jobs(4));
+  await take("/jobs/a")({ logs: ["最新日志"] });
+  await slow({ logs: ["旧日志"] });
+  assert.equal(panel().querySelector("pre").textContent, "最新日志");
+  assert.equal(panel().scrollTop, 91);
+});
+
+test("任务状态、重试新快照和取消即时刷新，旧列表不能回滚状态", async () => {
+  const { $, tab, take, tick } = app();
+  const rows = () => $("jobs-list").children;
+  const actions = (i) => rows()[i].querySelector(".job-actions").children;
+  const jobs = [
+    { id: "a", status: "partial", can_retry: true },
+    { id: "b", status: "interrupted", can_retry: false },
+    { id: "c", status: "cancelling" },
+  ];
+  tab("jobs");
+  await take("/jobs")(jobs);
+  ["部分完成", "已中断", "正在取消"].forEach((label, i) => assert.ok(rows()[i].innerHTML.includes(label)));
+  assert.equal(actions(1).length + actions(2).length, 0);
+  assert.equal(String($("job-badge").textContent), "1");
+  assert.equal(actions(0)[0].textContent, "重试");
+  actions(0)[0].fire();
+  const next = { id: "d", title: "新任务", status: "queued" };
+  await take("/jobs/a/retry", "POST")(next);
+  assert.match(rows()[0].innerHTML, /新任务/);
+  await take("/jobs")([next, ...jobs]);
+  tick();
+  const stale = take("/jobs");
+  assert.equal(actions(0)[0].textContent, "取消");
+  actions(0)[0].fire();
+  await take("/jobs/d/cancel", "POST")({ ...next, status: "cancelling" });
+  assert.match(rows()[0].innerHTML, /正在取消/);
+  await take("/jobs")([{ ...next, status: "cancelled" }, ...jobs]);
+  await stale([next, ...jobs]);
+  assert.match(rows()[0].innerHTML, /已取消/);
+});
+
+test("列表未变化时保留节点，任务完成后取到最终日志才停止轮询日志", async () => {
+  const { $, tab, take, tick, requests } = app();
+  const row = () => $("jobs-list").children[0];
+  tab("jobs");
+  await take("/jobs")([{ id: "a", status: "running" }]);
+  row().querySelector(".log-toggle").fire();
+  const slow = take("/jobs/a");
+  const done = [{ id: "a", status: "done" }];
+  tick();
+  await take("/jobs")(done);
+  await slow({ status: "running", logs: ["开始"] });
+  const finalRow = row();
+  tick();
+  await take("/jobs")(done);
+  await take("/jobs/a")({ status: "done", logs: ["完成"] });
+  tick();
+  await take("/jobs")(done);
+  assert.equal(row(), finalRow);
+  assert.equal(requests.some((r) => r.url.endsWith("/jobs/a")), false);
+  assert.equal(row().querySelector(".job-log-panel").querySelector("pre").textContent, "完成");
+});
+
+function homeData(items, extra = {}) {
+  return {source:"site", featured:items, tags:[], sections:[{title:"最新更新", kind:"video", target:"latest", items}], ...extra};
+}
+
+function firstGrid($) {
+  return $("home-sections").children[0].children[1];
+}
+
+test("首页保留站点顺序和续播集数，已下载使用单独的列表", async () => {
+  const { $, take, requests } = app();
+  await new Promise(setImmediate);
+  await take("/personal/resumes")([{id:42,ep:3,time:15}]);
+  await take("/home")(homeData([{id:42, title:"示例", ep_count:6}, {id:43,heat:9000}]));
+  const first = firstGrid($).children[0];
+  assert.equal(first.querySelector(".resume").textContent, "看到 3 集");
+  assert.match(first.innerHTML, /corner episodes/);
+  assert.equal(first.dataset.series,42);
+  assert.ok(!requests.some(r => r.url.includes("rank?")));
+  $("disk-btn").fire();
+  await take("/downloaded")([{id:43, disk:true}]);
+  assert.equal($("browse-count").textContent, "1 部");
+  assert.equal($("home-feed").hidden,true);
+  $("disk-btn").fire();
+  await take("/home")(homeData([{id:6}]));
+  assert.equal($("browse-count").textContent, "");
+});
+
+test("轮播完整保留站点选择，搜索与下载列表隐藏轮播", async () => {
+  const { $, take } = app();
+  const picks = Array.from({length:6}, (_, id) => ({id,title:"剧集" + id}));
+  await take("/home")(homeData(picks));
+  assert.equal($("feature-title").textContent,"剧集0");
+  $("feature-prev").fire();
+  assert.equal($("feature-title").textContent,"剧集5");
+  $("feature-next").fire();
+  assert.equal($("feature-title").textContent,"剧集0");
+  $("search-input").value="关键字";
+  $("search-btn").fire();
+  assert.equal($("spotlight").hidden,true);
+  assert.equal($("search-results").hidden,false);
+  $("browse-back").fire();
+  await take("/home")(homeData(picks));
+  assert.equal($("spotlight").hidden,false);
+  $("disk-btn").fire();
+  await take("/downloaded")(picks);
+  assert.equal($("spotlight").hidden,true);
+});
+
+test("切页时中断的首页请求返回后可以重新加载", async () => {
+  const { $, take, tab } = app();
+  const stale = take("/home");
+  tab("jobs");
+  tab("search");
+  await take("/home")(homeData([{id:2,title:"新榜"}]));
+  await stale(homeData([{id:1,title:"旧榜"}]));
+  assert.equal($("feature-title").textContent,"新榜");
+});
+
+test("任务筛选和清空确认只统计当前分组，状态变化后同步更新", async () => {
+  const { $, take, tab, tick } = app();
+  const jobs = ["running","queued","cancelling","done","partial","interrupted","error","cancelled"]
+    .map((status,i) => ({id:String(i),status}));
+  tab("jobs");
+  await take("/jobs")(jobs);
+  $("jobs-active").fire();
+  assert.equal($("jobs-list").children.length, 3);
+  assert.equal($("clear-history").disabled, true);
+  $("jobs-incomplete").fire();
+  assert.equal($("jobs-list").children.length, 4);
+  $("history-dialog").showModal = () => {};
+  $("clear-history").fire();
+  assert.match($("history-title").textContent, /4 条/);
+  $("jobs-done").fire();
+  assert.equal($("jobs-list").children.length, 1);
+  tick();
+  await take("/jobs")([{...jobs[0], status:"done"}, ...jobs.slice(1)]);
+  assert.equal($("jobs-list").children.length, 2);
+  assert.equal($("count-active").textContent, 2);
+});
+
+
+function orientationFixture(requestPermission) {
+  const window = new Element(), document = new Element(), viewport = new Element(), stage = new Element();
+  const panel = stage.querySelector("#rotation-panel");
+  const status = panel.querySelector('[role="status"]');
+  const timers = new Map();
+  viewport.matches = true;
+  panel.hidden = true;
+  Object.assign(window, {isSecureContext:true, matchMedia:()=>viewport, DeviceOrientationEvent:{requestPermission}});
+  const ctx = vm.createContext({
+    document, window,
+    setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
+    clearTimeout(ms) { timers.delete(ms); },
+  });
+  vm.runInContext(readFileSync(join(www,"orientation.js"), "utf8"), ctx);
+  const controller = ctx.watchPlayerDirection(stage, () => {});
+  function fire(ms) { const fn=timers.get(ms); timers.delete(ms); fn?.(); }
+  const sample = (beta,gamma) => window.events.deviceorientation?.({beta,gamma});
+  const choose = mode => panel.onclick({target:{dataset:{mode}}});
+  return {controller, stage, sample, choose, fire, viewport, window, status, document};
+}
+
+test("飞牛窗口保持竖屏，左右转动与回正均稳定后生效，平放、斜持与短暂抖动不误转", () => {
+  const {controller, stage, sample, fire, viewport, window, document} = orientationFixture();
+  sample(85,0); fire(320);
+  assert.equal(controller.angle,0);
+  sample(5,-78); sample(45,-72); fire(320);
+  assert.equal(controller.angle,0);
+  sample(5,-78); sample(6,-79);
+  assert.equal(controller.angle,0);
+  fire(320);
+  assert.equal(stage.dataset.turn,"90");
+  for (const [beta,gamma] of [[0,2],[null,null],[NaN,0],[175,80]]) {
+    sample(beta,gamma); fire(320);
+    assert.equal(controller.angle,90);
+  }
+  sample(0,80); fire(320);
+  assert.equal(controller.angle,-90);
+  sample(90,0); fire(320);
+  assert.equal(controller.angle,0);
+  sample(0,-82); fire(320);
+  viewport.matches = false;
+  viewport.fire("change");
+  assert.equal(controller.angle,0);
+  assert.equal(window.events.deviceorientation,undefined);
+  viewport.matches = true;
+  viewport.fire("change");
+  sample(0,80);
+  document.hidden = true;
+  document.fire("visibilitychange");
+  fire(320);
+  assert.equal(controller.angle,0);
+  assert.equal(window.events.deviceorientation,undefined);
+  controller.dispose();
+  assert.equal(document.events.visibilitychange,undefined);
+  assert.equal(viewport.events.change,undefined);
+});
+
+test("方向授权被拒或无信号仍能手动横屏，自动感应与跟随窗口相互独立", async () => {
+  let allow = false;
+  const {controller, status, choose, sample, fire, window} = orientationFixture(async()=>allow?"granted":"denied");
+  await new Promise(setImmediate);
+  assert.match(status.textContent,/未获方向权限/);
+  assert.equal(window.events.deviceorientation,undefined);
+  choose("left");
+  assert.equal(controller.angle,-90);
+  choose("right");
+  assert.equal(controller.angle,90);
+  choose("system");
+  assert.equal(controller.angle,0);
+  allow = true;
+  choose("auto");
+  await new Promise(setImmediate);
+  fire(1800);
+  assert.match(status.textContent,/未收到方向信号/);
+  sample(2,80); fire(320);
+  assert.equal(controller.angle,-90);
+  choose("system");
+  assert.equal(window.events.deviceorientation,undefined);
+  assert.equal(controller.angle,0);
+  controller.dispose();
+});
+
+test("方向授权在退出后返回，不再恢复监听或改变播放器", async () => {
+  let grant;
+  const {controller, window, stage} = orientationFixture(()=>new Promise(resolve=>grant=resolve));
+  controller.dispose();
+  grant("granted");
+  await new Promise(setImmediate);
+  assert.equal(window.events.deviceorientation, undefined);
+  assert.equal(stage.dataset.turn, undefined);
+});
+
+// Isolate the transport from the browser-only ArtPlayer DOM in these unit tests.
+const mountArt = () => ({ show(){}, reset(){}, destroy(){}, preview(){} });
+
+test("系统全屏受限时保留播放器，退出和销毁后视频仍在标题下方", async () => {
+  const document = new Element(), window = new Element();
+  const el = id => document.querySelector(id);
+  document.getElementById = el;
+  document.body = new Element();
+  const title = new Element(), stage = el("stage"), tools = new Element();
+  const main = [title,stage,tools];
+  function replaceWith(replacement) {
+    const i = main.indexOf(this);
+    assert.ok(i >= 0);
+    main[i] = replacement;
+    replacement.replaceWith = replaceWith;
+  }
+  stage.getBoundingClientRect = () => ({height:202});
+  stage.replaceWith = replaceWith;
+  document.createElement = tag => {
+    const node = new Element();
+    if (tag === "dialog") {
+      node.showModal = () => { node.open = true; };
+      node.close = () => { node.open = false; };
+      node.remove = () => { document.body.children = []; };
+    }
+    return node;
+  };
+  let requests = 0;
+  stage.requestFullscreen = async () => { requests++; throw new Error("denied"); };
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document, window, mountArt, setTimeout, clearTimeout});
+  const video = Object.assign(el("screen"), {paused:true});
+  const controls = mount(video, () => {}, () => true, () => {}, false);
+  for (const enabled of [false,true]) {
+    document.fullscreenEnabled = enabled;
+    await el("inline-full").onclick();
+    const dialog = document.body.children[0];
+    assert.equal(dialog.open, true);
+    assert.equal(dialog.children[0], stage);
+    assert.equal(main[1].style.height, "202px");
+    assert.equal(requests, Number(enabled));
+    if (enabled) controls.dispose();
+    else await el("inline-full").onclick();
+    assert.equal(document.body.children.length, 0);
+    assert.deepEqual(main, [title,stage,tools]);
+  }
+});
+
+test("旋转后拖动进度条按画面方向预览，松手提交，取消恢复原进度", async () => {
+  const document = new Element(), window = new Element();
+  const el = id => document.querySelector(id);
+  document.getElementById = el;
+  document.body = new Element();
+  document.createElement = () => Object.assign(new Element(), {
+    showModal() {}, remove() {}, replaceWith() {}
+  });
+  const stage = el("stage"), seek = el("inline-seek");
+  stage.getBoundingClientRect = () => ({height:180});
+  stage.replaceWith = () => {};
+  seek.getBoundingClientRect = () => ({top:20, bottom:420, height:400, left:10, width:200});
+  const video = Object.assign(el("screen"), {canvas:{}, duration:100, currentTime:30, paused:true});
+  const direction = {angle:90, dispose() {}};
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document,window,mountArt,watchPlayerDirection:()=>direction,setTimeout,clearTimeout});
+  let saves = 0;
+  const controls = mount(video, () => {}, () => true, () => saves++, false);
+  controls.ready();
+  await el("inline-full").onclick();
+  const touch = {button:0, isPrimary:true, pointerId:1, clientX:110, clientY:120, preventDefault() {}};
+  for (const [angle,value] of [[90,75],[-90,25],[0,50]]) {
+    direction.angle = angle;
+    video.currentTime = 30;
+    seek.onpointerdown(touch);
+    seek.onpointermove({...touch, clientY:320});
+    controls.progress();
+    assert.equal(Number(seek.value),value);
+    assert.equal(video.currentTime,30);
+    seek.onpointerup({...touch, clientY:320});
+    assert.equal(video.currentTime,value);
+    seek.onpointerdown({...touch,clientX:170,clientY:140});
+    seek.onpointercancel(touch);
+    assert.equal(Number(seek.value),value);
+  }
+  assert.equal(saves,3);
+  controls.dispose();
+});
+
+test("播放不主动全屏，点按暂停，长按临时加速，强制全屏仅退出一次", async () => {
+  const document = new Element();
+  const el = id => document.querySelector(id);
+  document.getElementById = el;
+  document.createElement = () => new Element();
+  document.removeEventListener = () => {};
+  Object.assign(el("play-line"), {options: [], selectedOptions: [], value: "auto"});
+  el("inline-seek").style.setProperty = () => {};
+  const video = el("screen"), surface = el("play-start");
+  surface.getBoundingClientRect = () => ({left: 0, width: 300});
+  let calls = 0, exits = 0, enter = 0, hold;
+  Object.assign(video, {
+    paused: true, duration: 120, currentTime: 0, ctx:{suspend:async()=>{}},
+    open: async()=>{}, clear() {},
+    pause() { this.paused = true; }, load() {}, removeAttribute() {}, removeEventListener() {},
+    play() { calls++; this.paused = false; return Promise.resolve(); },
+    webkitEnterFullscreen() { enter++; }, webkitExitFullscreen() { exits++; }
+  });
+  const mount = vm.runInNewContext(readFileSync(join(www, "player.js"), "utf8") + "\nmountPlayer",
+    {document, mountArt, InlineMovie: class {static limitation() {return "";} constructor() {return video;}}, window: {addEventListener(){}, removeEventListener(){}},
+     setTimeout(fn, ms) { if (ms === 400) hold = fn; if (ms === 2700) fade = fn; }, clearTimeout() {},
+     Audio: class { constructor() { throw Error("unexpected second stream"); } },
+     navigator: {userAgent: "iPhone"}});
+  let fade;
+  const dispose = mount({id: 1, total: 2}, async () => ({kind:"local", path:"/demo"}), "", true);
+  await new Promise(setImmediate);
+  video.onloadedmetadata();
+  assert.equal(calls, 1);
+  assert.equal(enter, 0);
+  assert.equal(video.playsInline, true);
+  assert.equal(video.controls, false);
+  surface.onclick();
+  assert.equal(video.paused, true);
+  surface.onclick();
+  assert.equal(video.paused, false);
+  const touch = {button:0, isPrimary:true, pointerId:1, clientX:280, clientY:90};
+  const stage = el("stage");
+  video.onplaying();
+  for (const clientX of [150, 15, 280]) {
+    fade();
+    assert.ok(stage.classList.contains("quiet"));
+    surface.onpointerdown({...touch, clientX});
+    stage.events.focusin();
+    surface.onpointerup({...touch, clientX});
+    surface.onclick({detail:1});
+    assert.equal(stage.classList.contains("quiet"), false);
+    assert.equal(video.paused, false);
+  }
+  surface.onpointerdown(touch);
+  surface.onpointerup(touch);
+  surface.onclick({detail:1});
+  assert.equal(video.paused, true);
+  surface.onclick();
+  video.playbackRate = 1.25;
+  surface.onpointerdown(touch);
+  hold();
+  assert.equal(video.playbackRate, 2);
+  surface.onpointerup(touch);
+  surface.onclick({detail:1});
+  assert.equal(video.playbackRate, 1.25);
+  assert.equal(video.paused, false);
+  surface.onpointerdown(touch);
+  hold();
+  surface.onpointercancel();
+  assert.equal(video.playbackRate, 1.25);
+  const center = {...touch, pointerType:"touch", clientX:150};
+  for (const original of [0.75, 1.25, 2, 2.5, 3]) {
+    video.playbackRate = original;
+    surface.onpointerdown(center);
+    hold();
+    assert.equal(video.playbackRate, original < 2 ? 2 : 3);
+    surface.onpointerup(center);
+    surface.onclick({detail:1});
+    assert.equal(video.playbackRate, original);
+    assert.equal(video.paused,false);
+  }
+  video.currentTime = 60;
+  surface.onpointerdown(center);
+  surface.onpointermove({...center,clientX:225});
+  assert.equal(Number(el("inline-seek").value),90);
+  assert.equal(video.currentTime,60);
+  surface.onpointercancel();
+  assert.equal(Number(el("inline-seek").value),60);
+  surface.onpointerdown(center);
+  surface.onpointerup({...center,clientX:75});
+  assert.equal(video.currentTime,30);
+  surface.onclick({detail:1});
+  assert.equal(video.paused,false);
+  surface.onpointerdown(touch);
+  video.currentTime = 30;
+  surface.onpointermove({...touch, clientX:130});
+  surface.onpointerup(touch);
+  assert.equal(video.currentTime, 0);
+  assert.equal(enter, 0);
+  for (const [clientX,expected] of [[280,10],[20,0]]) {
+    fade();
+    const tap = {...touch, pointerType:"touch",clientX};
+    for (let i=0; i<2; i++) {
+      surface.onpointerdown(tap);
+      surface.onpointerup(tap);
+      surface.onclick({detail:1});
+      assert.equal(video.paused,false);
+    }
+    assert.equal(video.currentTime, expected);
+  }
+  const key = key => el("stage").events.keydown({key,target:surface,preventDefault(){}});
+  key("l");
+  assert.equal(video.currentTime,10);
+  key("j");
+  assert.equal(video.currentTime,0);
+  key("k");
+  assert.equal(video.paused,true);
+  el("play-line").onchange();
+  await new Promise(setImmediate);
+  video.onloadedmetadata();
+  assert.equal(video.paused,true);
+  el("next-ep").onclick();
+  await new Promise(setImmediate);
+  assert.equal(el("playing-ep").textContent,"第 2 集");
+  assert.equal(el("next-ep").disabled,true);
+  el("prev-ep").onclick();
+  await new Promise(setImmediate);
+  assert.equal(el("playing-ep").textContent,"第 1 集");
+  const fullscreen = () => video.events.webkitbeginfullscreen({type:"webkitbeginfullscreen"});
+  fullscreen();
+  fullscreen();
+  assert.equal(exits, 1);
+  assert.match(el("play-message").textContent, /全屏/);
+  await el("inline-full").onclick();
+  assert.equal(enter, 1);
+  fullscreen();
+  assert.equal(exits, 1);
+  dispose();
+});
+
+test("iPhone 缺少视频解码环境时，不调用原生播放或全屏，直到手动点全屏", async () => {
+  const document = new Element();
+  const el = id => document.querySelector(id);
+  document.getElementById = el;
+  document.createElement = () => new Element();
+  el("inline-seek").style.setProperty = () => {};
+  Object.assign(el("play-line"), {options: [], selectedOptions: [], value: "auto"});
+  const actions = [];
+  const video = Object.assign(el("screen"), {
+    paused: true, currentTime: 0, duration: 10,
+    pause() {}, load() {}, removeAttribute() {},
+    async play() {actions.push("play");},
+    webkitEnterFullscreen() {actions.push("full");}
+  });
+  const window = new Element();
+  window.isSecureContext = false;
+  const ctx = vm.createContext({document, window, mountArt, navigator:{userAgent:"iPhone Mobile Safari"},
+    EventTarget, Event, setTimeout, clearTimeout});
+  const run = file => vm.runInContext(readFileSync(join(www,file),"utf8"),ctx);
+  run("inline.js");
+  run("player.js");
+  const dispose = ctx.mountPlayer({id:1,total:1},async()=>({kind:"local",path:"/demo"}),"",true);
+  await new Promise(setImmediate);
+  video.onloadedmetadata();
+  assert.deepEqual(actions,[]);
+  assert.match(el("play-message").textContent,/HTTPS/);
+  assert.equal(el("play-start").hidden,true);
+  await el("inline-full").onclick();
+  assert.deepEqual(actions,["full","play"]);
+  dispose();
+});
+
+test("iPhone 独立播放器在页面绘制，清理时停止音频并回收缓冲", async () => {
+  const draws = [];
+  const canvas = {getContext:()=>({drawImage:src=>draws.push(src.width)})};
+  const window = {isSecureContext:true,VideoDecoder:class {}};
+  const audio = {currentTime:10,state:"running"};
+  const document = {createElement:tag=>{assert.equal(tag,"canvas");return canvas;}};
+  const Movie = vm.runInNewContext(readFileSync(join(www,"inline.js"),"utf8")+"\nInlineMovie",
+    {window,document,EventTarget,Event,requestAnimationFrame(){},cancelAnimationFrame(){},
+     navigator:{userAgent:"iPhone Mobile"}});
+  Movie.context = audio;
+  assert.equal(Movie.enabled(),true);
+  assert.equal(Movie.limitation(),"");
+  const player = new Movie({replaceWith(el){assert.equal(el,canvas);}});
+  player.duration = 2;
+  player.picture = {};
+  player.audioDone = player.videoDone = true;
+  player.pictures = [{time:0,canvas:{width:48,height:85}}];
+  await player.play();
+  assert.deepEqual(draws,[48]);
+  audio.currentTime += .25;
+  player.tick();
+  assert.equal(player.currentTime,.25);
+  const changes = [];
+  player.addEventListener("ratechange",()=>changes.push(player.playbackRate));
+  player.playbackRate = 2;
+  player.tick();
+  audio.currentTime += .25;
+  player.tick();
+  assert.equal(player.currentTime,.75);
+  player.playbackRate = 1;
+  assert.deepEqual(changes,[2,1]);
+  player.pause();
+  assert.equal(player.paused,true);
+  let stopped = false;
+  player.nodes.add({stop(){stopped=true;}});
+  player.clear();
+  assert.ok(stopped);
+  assert.equal(player.pictures.length,0);
+  assert.equal(player.currentTime,0);
+});
+
+test("官网首页没有轮播时直接展示栏目，标签可以发起搜索", async () => {
+  const { $, take } = app();
+  await take("/home")(homeData([{id:4}], {featured:[],tags:["旅行"]}));
+  assert.equal($("spotlight").hidden,true);
+  assert.equal(firstGrid($).children[0].dataset.series,4);
+  $("hot-tags").children[0].onclick();
+  await take("/search?q="+encodeURIComponent("旅行")+"&page=1")({items:[{id:5}]});
+  assert.equal($("home-feed").hidden,true);
+  assert.equal($("search-results").children[0].dataset.series,5);
+});
+
+test("备用列表先显示新剧，迟到的补充栏目不会覆盖搜索结果", async () => {
+  const { $, take } = app();
+  await take("/home")(homeData([{id:1,title:"新剧",tags:["都市"]}], {source:"catalog"}));
+  assert.equal(firstGrid($).children[0].dataset.series,1);
+  $("hot-tags").children[0].onclick();
+  await take("/rank?type=hot")([{id:2}]);
+  await take("/rank?type=recommend")([]);
+  await take("/topics")([{title:"专题",slug:"demo"}]);
+  await take("/module?key=original&page=1&sort=new")({items:[]});
+  assert.equal($("home-feed").hidden,true);
+  assert.equal($("home-sections").children.length,0);
+  assert.equal($("search-input").value,"都市");
+});
+
+test("首页加载中和失败时保留历史与回顶按钮，已下载页面隐藏", async () => {
+  const { $, take } = app({mobile:true});
+  assert.equal($("home-tools").hidden,false);
+  await take("/home")(null,"离线");
+  assert.equal($("home-feed").hidden,true);
+  assert.equal($("home-tools").hidden,false);
+  $("recently-seen").fire();
+  await new Promise(setImmediate);
+  await take("/personal/history?page=1")({items:[],total:0,pages:1,page:1});
+  $("personal-back").fire();
+  $("disk-btn").fire();
+  assert.equal($("home-tools").hidden,true);
+});
+
+test("1.2.1202 未提供实时查询凭据时可选择目录，保留未同步前的设置", async () => {
+  let picked = "/video-other";
+  const { $, take, tab, form } = app({FnAccess:{pick:async () => [picked]}});
+  const startup = {access_mode:"startup", system_version:"1.2.1202", picker_supported:true,
+    output_dir:"/default", allowed_roots:["/default","/video"]};
+  tab("settings");
+  await take("/settings")(startup);
+  $("storage-refresh").fire();
+  await take("/storage")(startup);
+  assert.equal($("storage-pick").hidden,false);
+  assert.match($("storage-note").textContent,/1.2.1202.*启动时/);
+  const pick = async () => {
+    $("storage-pick").fire();
+    await new Promise(setImmediate);
+    await take("/storage")(startup);
+  };
+  await pick();
+  assert.equal(form.elements.output_dir.value,"/default");
+  assert.match($("storage-note").textContent,/暂未同步.*重启飞牛黄果/);
+  picked = "/video/../private";
+  await pick();
+  assert.equal(form.elements.output_dir.value,"/default");
+  picked = "/video/剧集";
+  await pick();
+  assert.equal(form.elements.output_dir.value,picked);
+  $("storage-refresh").fire();
+  await take("/storage")({...startup, access_mode:"unavailable", allowed_roots:["/default"]});
+  assert.equal(form.elements.output_dir.value,picked);
+  assert.match($("storage-note").textContent,/暂时无法查询/);
+  assert.equal($("storage-pick").hidden,false);
+});
+
+test("手动刷新等待首页分区，失败时提示，已下载重新扫描且保留输入", async () => {
+  const { $, take } = app();
+  await take("/home")(homeData([{id:2}]));
+  const button = $("refresh-status");
+  button.fire();
+  assert.equal(button.disabled,true);
+  await take("/home")(homeData([{id:51,title:"新推荐"}], {source:"catalog"}));
+  await take("/rank?type=hot")([{id:57}]);
+  await take("/rank?type=recommend")([]);
+  await take("/topics")([]);
+  assert.equal(button.disabled,true);
+  await take("/module?key=original&page=1&sort=new")(null,"失败");
+  assert.match($("toast").textContent,/部分栏目/);
+  assert.equal(button.disabled,false);
+  $("disk-btn").fire();
+  await take("/downloaded")([]);
+  $("search-input").value="未提交";
+  button.fire();
+  await take("/downloaded")([{id:52,disk:true,title:"新增本地"}]);
+  assert.equal($("search-input").value,"未提交");
+  assert.match($("search-results").children[0].innerHTML,/新增本地/);
+  assert.equal($("toast").textContent,"已刷新");
+});
+
+test("刷新停留在当前专题，切换页面后忽略旧请求", async () => {
+  const { $, take, tab } = app();
+  tab("topics");
+  await take("/topics")([{slug:"day",title:"今日"}]);
+  $("topics-results").children[0].fire();
+  await take("/topic?slug=day&page=1")([]);
+  $("refresh-status").fire();
+  const late=take("/topic?slug=day&page=1");
+  tab("jobs");
+  assert.equal($("refresh-status").disabled,false);
+  await late(null,"迟到的错误");
+  assert.doesNotMatch($("toast").textContent,/刷新失败/);
+});
+
+test("官网首页按设备选轮播，滑动后不误开详情，方向键可以切回", async () => {
+  const phone = app({mobile:true}), pc = app();
+  const picks = [{id:1,title:"桌面",banner:"wide.jpg"},{id:2,title:"下一部"}];
+  const data = homeData(picks,{mobile_featured:[{id:3,title:"手机",mobile_banner:"phone.jpg"},picks[0]]});
+  await pc.take("/home")(data);
+  await phone.take("/home")(data);
+  assert.match(pc.$("feature-cover").innerHTML,/wide\.jpg/);
+  assert.match(phone.$("feature-cover").innerHTML,/phone\.jpg/);
+  const hero = phone.$("spotlight");
+  hero.events.touchstart({touches:[{clientX:240,clientY:130}]});
+  hero.events.touchend({changedTouches:[{clientX:35,clientY:138}]});
+  assert.equal(phone.$("feature-title").textContent,"桌面");
+  phone.$("feature-play").onclick();
+  assert.ok(!phone.requests.some(req => req.url.includes("/detail?")));
+  hero.events.keydown({key:"ArrowLeft",preventDefault(){}});
+  assert.equal(phone.$("feature-title").textContent,"手机");
+});
+
+test("新片和热播角标遵循卡片本身，保留热度与设备范围", async () => {
+  const { $, take } = app();
+  await take("/home")(homeData([{id:8,title:"星空",is_new:false,is_original:true,is_hot:true,
+    visibility:"desktop",heat_label:"23.4w",tags:["旅行","风景"]}]));
+  const card = firstGrid($).children[0];
+  assert.equal(card.dataset.visibility,"desktop");
+  assert.doesNotMatch(card.innerHTML,/flag-new/);
+  assert.match(card.innerHTML,/flag-original.*flag-hot/);
+  assert.match(card.innerHTML,/23\.4w/);
+  assert.match(card.innerHTML,/旅行.*风景/);
+});
+
+test("站点标签、更多推荐和全部上新打开各自的栏目", async () => {
+  const { $, take, tab } = app();
+  const items = [{id:1,title:"片名"}];
+  await take("/home")(homeData(items,{tags:["旅行"],tag_slugs:{"旅行":"trip"},
+    sections:[{kind:"video",title:"精选推荐",target:"recommend",items},
+              {kind:"video",title:"最近上新",target:"latest",items}]}));
+  $("hot-tags").children[0].onclick();
+  await take("/catalog?key=tag&page=1&slug=trip")({items});
+  for (const [i,key] of ["recommend","newest"].entries()) {
+    tab("search");
+    $("home-sections").children[i].children[0].children[1].onclick();
+    await take("/catalog?key="+key+"&page=1")({items,pagination:{pages:2}});
+    $("module-pages").children.at(-1).onclick();
+    await take("/catalog?key="+key+"&page=2")({items:[{id:42,title:"第二页"}]});
+    assert.equal($("module-results").children[0].dataset.series,42);
+  }
+});
+
+test("从任务页搜索后切换排序，迟到的综合结果无法覆盖最新列表", async () => {
+  const { $, take, tab } = app();
+  tab("jobs");
+  $("search-input").value="AI";
+  $("search-btn").fire();
+  const delayed = take("/search?q=AI&page=1");
+  $("search-tabs").children.at(-1).children[1].onclick();
+  await take("/search?q=AI&page=1&view=new")({items:[{id:6,title:"最新"}]});
+  await delayed({items:[{id:5,title:"综合"}]});
+  assert.equal($("search-results").children[0].dataset.series,6);
+  assert.equal($("panel-search").dataset.mode,"query");
+  assert.equal($("spotlight").hidden,true);
+});

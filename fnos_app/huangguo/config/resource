@@ -1,0 +1,10 @@
+{
+  "api-scope": ["trim.file.sharedAccess"],
+  "data-share": {
+    "shares": [
+      {
+        "name": "huangguo/downloads"
+      }
+    ]
+  }
+}

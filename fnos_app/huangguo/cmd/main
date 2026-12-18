@@ -1,0 +1,146 @@
+#!/bin/bash
+
+LOG_FILE="${TRIM_PKGVAR:-/tmp}/app.log"
+PID_FILE="${TRIM_PKGVAR:-/tmp}/app.pid"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+GATEWAY_PREFIX="/app/huangguo"
+# 本地调试：HUANGGUO_PORT=8098 时改用 TCP，不创建 Unix Socket
+if [ -n "${HUANGGUO_PORT:-}" ]; then
+  SOCKET_PATH=""
+  PORT="${HUANGGUO_PORT}"
+fi
+APP_DIR="${TRIM_APPDEST}"
+STATE_DIR="${TRIM_PKGVAR:-/tmp}"
+DOWNLOAD_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+if [ -z "$DOWNLOAD_DIR" ]; then
+  DOWNLOAD_DIR="${TRIM_PKGVAR:-/tmp}/downloads"
+fi
+
+export PATH=/var/apps/python312/target/bin:$PATH
+export PYTHONUNBUFFERED=1
+export PYTHONDONTWRITEBYTECODE=1
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
+}
+
+check_process() {
+  local pid="$1"
+  [[ "$pid" =~ ^[1-9][0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  # A retained PID can be reassigned after a reboot.
+  local executable script
+  {
+    IFS= read -r -d '' executable && IFS= read -r -d '' script
+  } < "/proc/$pid/cmdline" 2>/dev/null || return 1
+  [[ "$script" == "$APP_DIR/server.py" ]]
+}
+
+status_app() {
+  if [ -f "$PID_FILE" ]; then
+    local pid
+    pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+    if [ -n "$pid" ] && check_process "$pid"; then
+      return 0
+    fi
+    rm -f "$PID_FILE"
+  fi
+  return 1
+}
+
+start_app() {
+  if status_app; then
+    return 0
+  fi
+  if [ ! -f "${APP_DIR}/server.py" ]; then
+    echo "server.py 不存在" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    return 1
+  fi
+
+  mkdir -p "$STATE_DIR" "$DOWNLOAD_DIR" || return 1
+  rm -f "$STATE_DIR/ready" || return 1
+  if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 10485760 ]; then
+    mv "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null || true
+  fi
+
+  log_msg "Starting huangguo..."
+  cd "$APP_DIR" || return 1
+  # Forward fnOS-provided values through the environment only.
+  export TRIM_API_TOKEN TRIM_SYS_VERSION TRIM_SYS_VERSION_MAJOR TRIM_SYS_VERSION_MINOR TRIM_SYS_VERSION_BUILD
+  APP_DIR="$APP_DIR" \
+  STATE_DIR="$STATE_DIR" \
+  DOWNLOAD_DIR="$DOWNLOAD_DIR" \
+  SOCKET_PATH="$SOCKET_PATH" \
+  PORT="${PORT:-}" \
+  GATEWAY_PREFIX="$GATEWAY_PREFIX" \
+  TRIM_DATA_SHARE_PATHS="${TRIM_DATA_SHARE_PATHS:-}" \
+  TRIM_DATA_ACCESSIBLE_PATHS="${TRIM_DATA_ACCESSIBLE_PATHS:-}" \
+    python3 "${APP_DIR}/server.py" >> "$LOG_FILE" 2>&1 &
+  local pid=$! count=0
+  printf '%s\n' "$pid" > "$PID_FILE"
+  while [ "$count" -lt 100 ] && kill -0 "$pid" 2>/dev/null; do
+    if [ -f "$STATE_DIR/ready" ] && [ "$(<"$STATE_DIR/ready")" = "$pid" ] && check_process "$pid"; then
+      log_msg "Started pid $pid"
+      return 0
+    fi
+    sleep 0.1
+    count=$((count + 1))
+  done
+  log_msg "Startup failed or timed out, see app.log"
+  stop_app
+  return 1
+}
+
+stop_app() {
+  log_msg "Stopping huangguo..."
+  if [ ! -f "$PID_FILE" ]; then
+    if [ -n "$SOCKET_PATH" ]; then rm -f "$SOCKET_PATH"; fi
+    return 0
+  fi
+
+  local pid
+  pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+  if [ -z "$pid" ] || ! check_process "$pid"; then
+    rm -f "$PID_FILE" "$STATE_DIR/ready"
+    if [ -n "$SOCKET_PATH" ]; then rm -f "$SOCKET_PATH"; fi
+    return 0
+  fi
+
+  kill -TERM "$pid" 2>> "$LOG_FILE" || true
+  local count=0
+  while check_process "$pid" && [ "$count" -lt 10 ]; do
+    sleep 1
+    count=$((count + 1))
+  done
+  if check_process "$pid"; then
+    kill -KILL "$pid" 2>> "$LOG_FILE" || true
+    sleep 0.2
+    if check_process "$pid"; then
+      log_msg "Stop failed for pid $pid"
+      return 1
+    fi
+  fi
+  rm -f "$PID_FILE" "$STATE_DIR/ready"
+  if [ -n "$SOCKET_PATH" ]; then
+    rm -f "$SOCKET_PATH"
+  fi
+  log_msg "Stopped"
+}
+
+case "$1" in
+  start)
+    start_app
+    ;;
+  stop)
+    stop_app
+    ;;
+  status)
+    if status_app; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    echo "Unknown command: $1" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    exit 1
+    ;;
+esac

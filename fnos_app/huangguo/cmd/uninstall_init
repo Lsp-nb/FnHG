@@ -1,0 +1,3 @@
+#!/bin/bash
+# No destructive work before the uninstall is committed.
+exit 0

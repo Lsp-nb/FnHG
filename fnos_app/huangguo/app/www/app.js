@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const ROOT = (location.pathname.replace(/\/+$/, "") || "");
+  const ROOT = location.pathname.replace(/[/]+$/, "").replace(/[/]index[.]html$/i, "");
   const API = ROOT + "/api";
   const state = createPageState();
   const isAdmin = document.documentElement.getAttribute("data-role") !== "viewer";
@@ -55,7 +55,7 @@
     try {
       data = await res.json();
     } catch (e) {
-      throw new Error("响应解析失败 (HTTP " + res.status + ")");
+      throw Object.assign(new Error("响应解析失败 (HTTP " + res.status + ")"), {status:res.status});
     }
     if (!res.ok || !data || data.ok === false) {
       const err = new Error((data && data.error) || ("HTTP " + res.status));
@@ -172,12 +172,10 @@
     const tab = state.tab;
     if (refreshing?.tab === tab) return;
     const token = refreshing = {tab};
-    const buttons = [$("#refresh-status"), $("#recent-refresh"), $("#jobs-refresh")];
     function busy(value) {
-      for (const button of buttons) {
-        button.disabled = value;
-        button.setAttribute("aria-busy", String(value));
-      }
+      const button = $("#refresh-status");
+      button.disabled = value;
+      button.setAttribute("aria-busy", String(value));
     }
     token.cancel = () => { refreshing = null; busy(false); };
     busy(true);
@@ -565,7 +563,6 @@
       });
     }
     tabs.forEach(tab => tab.addEventListener("click", () => { choose(tab.dataset.section); go(1); }));
-    $("#member-refresh").addEventListener("click", () => load());
     $("#member-prev").addEventListener("click", () => go(page-1));
     $("#member-next").addEventListener("click", () => go(page+1));
     manage.addEventListener("click",() => editing(batch.hidden));
@@ -1004,7 +1001,7 @@
     }
   }
 
-  async function loadList(box, path, render, onFailure) {
+  async function loadList(box, path, render) {
     const request = ++state.listRequest;
     renderLoading(box);
     try {
@@ -1013,7 +1010,7 @@
       const result = await render(data);
       if (request === state.listRequest) return result ?? true;
     } catch (e) {
-      if (request === state.listRequest) { renderEmpty(box, e.message); onFailure?.(); return false; }
+      if (request === state.listRequest) { renderEmpty(box, e.message); return false; }
     }
   }
 
@@ -1029,6 +1026,52 @@
     $("#hot-tags").hidden = true;
     setFeatured([]);
   }
+
+  // Only retry the home GET. The service waits 10 s before probing a failed site again.
+  let failedHome = 0;
+  async function homeRequest(path) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    try { return await api(path, {signal:controller.signal}); }
+    finally { clearTimeout(timeout); }
+  }
+
+  async function loadHome(box) {
+    const request = ++state.listRequest;
+    const current = () => request === state.listRequest && state.tab === "search" && state.browseMode === "home";
+    const delays = [750, 10250];
+    failedHome = 0;
+    renderLoading(box);
+    for (let attempt = 0; current(); attempt++) {
+      try {
+        const feed = await homeRequest("/home");
+        if (!current()) return;
+        return await homeFeed(feed);
+      } catch (e) {
+        if (!current()) return;
+        clearHome();
+        box.hidden = false;
+        const denied = e.status === 401 || e.status === 403;
+        if (!denied && attempt < delays.length) {
+          box.innerHTML = '<div class="loading" role="status">正在连接站点，稍后自动重试…</div>';
+          await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+          continue;
+        }
+        if (!denied) failedHome = request;
+        const message = e.name === "AbortError" ? "连接超时" : e.message;
+        box.innerHTML = '<div class="empty" role="alert">首页加载失败，' + esc(message) +
+          '<button type="button" class="primary">重新加载</button></div>';
+        $("button", box).onclick = () => refreshCurrent();
+        return false;
+      }
+    }
+  }
+
+  function recoverHome() {
+    if (failedHome && failedHome === state.listRequest && document.visibilityState === "visible" &&
+        state.tab === "search" && state.browseMode === "home" && !disposePlayer) loadHome($("#search-results"));
+  }
+
   function channel(key, view = "") {
     state.channel = key;
     state.channelView = view || (["duanju","manju"].includes(key) ? "hot" : "");
@@ -1079,7 +1122,7 @@
 
   async function homeFeed(feed) {
     const request = state.listRequest;
-    const first = feed.sections.find(s => s.kind === "video" && s.items.length);
+    const first = Array.isArray(feed?.sections) && feed.sections.find(s => s?.kind === "video" && s.items?.length);
     if (!first) throw Error("首页没有可显示的视频");
     const catalog = feed.source === "catalog";
     const box = $("#search-results");
@@ -1123,7 +1166,7 @@
     homeShelf({...first,title:"最近上新"});
     const latest = $("#home-sections").children[0];
     const results = await Promise.allSettled(extra.map(async ([title,target,path],index) => {
-      const data = await api(path);
+      const data = await homeRequest(path);
       if (request !== state.listRequest) return;
       const list = Array.isArray(data) ? data : data?.items;
       if (!list?.length) return;
@@ -1153,8 +1196,8 @@
       updateTabs("search");
       $$(".panel").forEach(p => p.classList.toggle("active", p.id === "panel-search"));
     }
+    if (refreshing && state.browseMode !== mode) refreshing.cancel();
     state.browseMode = $("#panel-search").dataset.mode = mode;
-    $("#home-tools").hidden = mode !== "home";
     clearHome();
     $("#search-tabs").hidden = true;
     $("#search-pages").hidden = true;
@@ -1171,7 +1214,7 @@
     $("#browse-title").textContent = disk ? "已下载" : "首页";
     $("#disk-btn").textContent = disk ? "返回首页" : "已下载";
     if (!manual) $("#search-input").value = "";
-    if (!disk) return loadList(box, "/home", homeFeed, () => { clearHome(); box.hidden = false; });
+    if (!disk) return loadHome(box);
     return loadList(box, "/downloaded", items => {
       box.dataset.loaded = "1";
       renderBrowse(items, {empty:"暂无已下载短剧"});
@@ -1749,6 +1792,8 @@
     try {
       const m = await api("/detail?id=" + encodeURIComponent(id) + (disk ? "&disk=1" : ""));
       if (request !== state.modalRequest) return;
+      if (await globalThis.hgPlayerReady === false) throw new Error("播放器加载失败，请重新打开应用");
+      if (request !== state.modalRequest) return;
       const record = recordInfo(m, "video", disk);
       showModal(`
         <div class="watch-grid">
@@ -1834,6 +1879,8 @@
       if (request !== state.modalRequest) return;
       const blocks = m.blocks?.length ? m.blocks : (m.images || []).map(url => ({type:"image", url}));
       const videos = blocks.filter(b => b.type === "video");
+      if (videos.length && await globalThis.hgPlayerReady === false) throw new Error("播放器加载失败，请重新打开应用");
+      if (request !== state.modalRequest) return;
       const count = (m.images || []).length;
       const info = [m.author, m.created_at, count && count + " 张图片", videos.length && videos.length + " 段视频"].filter(Boolean);
       const summary = m.desc && !blocks.some(b => b.text?.includes(m.desc));
@@ -1982,6 +2029,7 @@
       }
       let selected;
       if (action === "pick") {
+        if (!globalThis.FnAccess) await globalThis.hgAccessReady;
         if (!globalThis.FnAccess) throw new Error("授权组件暂不可用，请刷新页面后重试。");
         storageNote("请在飞牛的目录选择器中确认授权…");
         selected = await FnAccess.pick();
@@ -2020,6 +2068,7 @@
     $("#fn-settings").addEventListener("click", async () => {
       const note = $("#fn-settings-note");
       note.hidden = true;
+      if (!globalThis.FnAccess) await globalThis.hgAccessReady;
       try { await globalThis.FnAccess.settings(); }
       catch { note.hidden = false; note.textContent = "请在飞牛应用中心打开「飞牛黄果 → 应用设置」，进入「常规」或「可访问文件」。"; }
     });
@@ -2046,7 +2095,9 @@
       state.settingsLoaded = true;
       updateRouteSelect();
       showStorage(s);
-      globalThis.FnAccess?.prepare?.();
+      if (!globalThis.FnAccess && globalThis.hgAccessReady) {
+        globalThis.hgAccessReady.then(() => globalThis.FnAccess?.prepare?.());
+      } else globalThis.FnAccess?.prepare?.();
     } catch (e) {
       if (request !== state.settingsRequest) return;
       toast(e.message, true);
@@ -2138,7 +2189,6 @@
     }, {passive:true});
     $("#search-btn").addEventListener("click", () => loadSearch());
     $("#search-input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) loadSearch(); });
-    $("#recent-refresh").addEventListener("click", refreshCurrent);
     $("#recent-limit").addEventListener("change", loadRecent);
     $("#topics-back").addEventListener("click", () => loadTopics());
     $("#lib-search").addEventListener("submit", e => { e.preventDefault(); loadLibrary(); });
@@ -2152,9 +2202,14 @@
       });
     });
     $("#clear-history").addEventListener("click", () => askRemove());
-    $("#jobs-refresh").addEventListener("click", refreshCurrent);
     $("#folder-warning").addEventListener("click", () => setTab("settings"));
-    $("#refresh-status").addEventListener("click", () => { closeQuick(); refreshCurrent(); });
+    $("#refresh-status").addEventListener("click", () => {
+      if (disposePlayer) return;
+      closeQuick(); closeSearch(); expandChannels(false);
+      refreshCurrent();
+    });
+    globalThis.addEventListener?.("online", recoverHome);
+    document.addEventListener("visibilitychange", recoverHome);
     const form = $("#settings-form");
     $("#route-select").addEventListener("change", e => {
       const input = form.elements.base;

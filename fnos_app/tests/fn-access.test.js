@@ -28,7 +28,7 @@ function host(standalone=false) {
   const clear = ms => pending.delete(ms);
   vm.runInNewContext(bridge,{
     TrimApp:class {constructor() { return sdk; }}, window, location:{origin}, URL, crypto:webcrypto,
-    document:{currentScript:{src:origin+"/app/huangguo/fn-access.js?v=0.0.1"}},
+    document:{currentScript:{src:origin+"/app/huangguo/fn-access.js?v=0.0.2"}},
     setInterval:add, clearInterval:clear, setTimeout:add, clearTimeout:clear,
   });
   function reply(result,overrides={}) {

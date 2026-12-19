@@ -32,9 +32,50 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('本次内容', notes)
         self.assertNotIn('章节', notes)
         self.assertIn('未签名', notes)
-        self.assertIn('huangguo-0.0.1.fpk.sha256', notes)
+        self.assertIn('huangguo-0.0.1-x86_64.fpk.sha256', notes)
+        self.assertIn('huangguo-0.0.1-arm64.fpk.sha256', notes)
+        self.assertIn('aarch64', notes)
         self.assertIn('新内容', release.release_notes('0.0.3', log, '0.0.3 新内容'))
         self.assertNotIn('其他章节', release.release_notes('0.0.3', log, '0.0.2 其他章节'))
+
+    def test_architecture_names_and_staged_manifests(self):
+        expected = {'x86': 'huangguo-0.0.2-x86_64.fpk', 'arm': 'huangguo-0.0.2-arm64.fpk'}
+        self.assertEqual(build.target_names('0.0.2'), expected)
+        source = build.PACKAGE / 'manifest'
+        original = source.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest'
+            for platform, filename in expected.items():
+                self.assertEqual(build.target_names('0.0.2', platform), {platform: filename})
+                manifest.write_bytes(original)
+                build.set_platform(manifest.parent, platform)
+                fields = build.manifest_fields(manifest.read_text('utf8'))
+                self.assertEqual(fields['platform'], platform)
+                self.assertEqual(fields['appname'], 'huangguo')
+                self.assertEqual(source.read_bytes(), original)
+            with self.assertRaises(ValueError):
+                build.set_platform(manifest.parent, 'armv7')
+            for content in ('version=0.0.2', 'platform=x86' + chr(10) + 'platform=arm'):
+                manifest.write_text(content, 'utf8')
+                with self.assertRaises(ValueError):
+                    build.set_platform(manifest.parent, 'arm')
+
+    def test_existing_second_package_prevents_partial_build(self):
+        version = build.manifest_version((build.PACKAGE / 'manifest').read_text('utf8'))
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / build.target_names(version)['arm']
+            old.write_bytes(b'existing build')
+            with (
+                patch.object(sys, 'argv', ['build.py', '--out', tmp, '--nosign']),
+                patch.object(shutil, 'which', return_value='fnpack'),
+                patch.object(build.subprocess, 'run') as run,
+                patch.object(sys, 'stderr', io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                build.main()
+            run.assert_not_called()
+            self.assertEqual(list(Path(tmp).iterdir()), [old])
+            self.assertEqual(old.read_bytes(), b'existing build')
 
     def test_manifest_only_bump_updates_staged_files(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -50,7 +50,7 @@ class Element {
   }
 }
 
-function app({mobile = false, FnAccess} = {}) {
+function app({mobile = false, FnAccess, pathname = "/hg/"} = {}) {
   const document = new Element();
   document.documentElement = new Element();
   document.visibilityState = "visible";
@@ -72,12 +72,14 @@ function app({mobile = false, FnAccess} = {}) {
   for (const [, name] of html.matchAll(/<(?:input|textarea) name="(\w+)"/g)) {
     form.elements[name] = Object.assign(new Element(), { name });
   }
-  const requests = [], timers = {};
+  const requests = [], timers = {}, pending = new Map();
   script.runInNewContext({
     FnAccess,
     matchMedia(query) { return {matches:mobile && query.includes("max-width")}; },
     localStorage: { getItem: key => key === "hg.watch.42" ? JSON.stringify({ ep: 3, time: 15 }) : null },
-    document, location: { pathname: "/hg/" }, setTimeout() {}, clearTimeout() {}, confirm: () => true,
+    document, location: { pathname }, AbortController, confirm: () => true,
+    setTimeout(fn, ms) { pending.set(fn, ms); return fn; },
+    clearTimeout(fn) { pending.delete(fn); },
     setInterval(fn, ms) { timers[ms] = fn; },
     fetch(url, opts) {
       return new Promise((resolve) => requests.push({ url, method: opts.method || "GET", body: opts.body, resolve }));
@@ -87,13 +89,47 @@ function app({mobile = false, FnAccess} = {}) {
     const index = requests.findIndex((r) => r.url === "/hg/api" + path && r.method === method);
     assert.notEqual(index, -1, method + " " + path);
     const [request] = requests.splice(index, 1);
-    return async (data, error) => {
-      request.resolve({ ok: !error, json: async () => ({ ok: !error, data, error }) });
+    return async (data, error, status = error ? 502 : 200) => {
+      request.resolve({ status, ok: !error, json: async () => ({ ok: !error, data, error }) });
       await new Promise(setImmediate);
     };
   }
-  return { $, form, take, requests, sections, tab: (name) => tabs[name].fire(), tick: timers[3000] };
+  async function advance(ms) {
+    for (const [fn, delay] of [...pending]) if (delay === ms) { pending.delete(fn); fn(); }
+    await new Promise(setImmediate);
+  }
+  return { $, form, take, requests, sections, advance, document, tab: (name) => tabs[name].fire(), tick: timers[3000] };
 }
+
+test("主脚本首次加载失败后仅重试一次，播放器不阻塞首页启动", async () => {
+  const boot = [...html.matchAll(/<script>([^]*?)<[/]script>/g)].at(-1)[1];
+  const scripts = new Map(), timers = new Map();
+  const startup = {isConnected:true};
+  const ctx = {
+    document: {
+      getElementById: () => startup,
+      createElement: () => ({remove(){}}),
+      head: {appendChild(script) { scripts.set(script.src, script); }},
+    },
+    window: {}, createPageState() {},
+    setTimeout(fn, delay) { timers.set(delay, fn); return delay; },
+    clearTimeout(delay) { timers.delete(delay); },
+  };
+  const find = name => [...scripts.values()].find(s => s.src.startsWith(name + "?"));
+  vm.runInNewContext(boot, ctx);
+  assert.ok(find("artplayer.min.js"));
+  find("state.js").onload();
+  await new Promise(setImmediate);
+  const main = find("app.js");
+  main.onerror();
+  timers.get(600)();
+  const retry = scripts.get(main.src + "&retry=1");
+  retry.onerror();
+  await new Promise(setImmediate);
+  assert.match(startup.innerHTML, /重新打开/);
+  assert.equal(timers.has(12000), false);
+  assert.equal([...scripts.keys()].filter(src => src.startsWith("app.js?")).length, 2);
+});
 
 test("人像入口打开独立记录页，按栏目和页码加载，迟到的请求不会覆盖新列表", async () => {
   assert.doesNotMatch(html, /personal-dialog|personal-short|personal-label/);
@@ -161,7 +197,9 @@ test("移除底部菜单后，顶部仍能进入片库、设置和任务并显�
   assert.doesNotMatch(html, /app-footer|utility-nav|id="discover"/);
   const panel = html.match(/<nav id="quick-panel"[\s\S]*?<\/nav>/)[0];
   for (const key of ["library","recent","settings","jobs"]) assert.ok(panel.includes('data-tab="' + key + '"'));
-  for (const id of ["job-badge","theme-toggle","refresh-status"]) assert.ok(panel.includes('id="' + id + '"'));
+  assert.ok(!panel.includes('id="refresh-status"'));
+  assert.ok(html.split("</header>")[0].includes('id="refresh-status"'));
+  for (const id of ["job-badge","theme-toggle"]) assert.ok(panel.includes('id="' + id + '"'));
   const { $, take, tab } = app();
   $("quick-panel").style.setProperty = () => {};
   $("quick-library").fire();
@@ -303,7 +341,7 @@ test("日志展开时继续刷新进度，慢日志不阻塞轮询，滚动位�
   assert.match(row().innerHTML, /3\/10/);
   assert.equal(panel().scrollTop, 75);
   panel().scrollTop = 91;
-  $("jobs-refresh").fire();
+  $("refresh-status").fire();
   await take("/jobs")(jobs(4));
   await take("/jobs/a")({ logs: ["最新日志"] });
   await slow({ logs: ["旧日志"] });
@@ -857,18 +895,58 @@ test("备用列表先显示新剧，迟到的补充栏目不会覆盖搜索结�
   assert.equal($("search-input").value,"都市");
 });
 
-test("首页加载中和失败时保留历史与回顶按钮，已下载页面隐藏", async () => {
+test("悬浮按钮由各栏目共享，个人页可返回已下载", async () => {
+  assert.match(html.split("</section>").at(-1), /id="home-tools".*aria-label="页面快捷操作"/);
   const { $, take } = app({mobile:true});
-  assert.equal($("home-tools").hidden,false);
-  await take("/home")(null,"离线");
-  assert.equal($("home-feed").hidden,true);
-  assert.equal($("home-tools").hidden,false);
+  $("disk-btn").fire();
+  await take("/downloaded")([]);
+  assert.ok(!$("home-tools").hidden);
   $("recently-seen").fire();
   await new Promise(setImmediate);
   await take("/personal/history?page=1")({items:[],total:0,pages:1,page:1});
+  assert.ok(!$("home-tools").hidden);
   $("personal-back").fire();
-  $("disk-btn").fire();
-  assert.equal($("home-tools").hidden,true);
+  assert.equal($("panel-search").dataset.mode,"disk");
+});
+
+test("index.html 入口首次连接失败或首页为空时自动恢复", async () => {
+  const { $, take, advance } = app({pathname:"/hg/index.html"});
+  await take("/home")(null,"网关启动中",503);
+  assert.match($("search-results").innerHTML,/自动重试/);
+  await advance(750);
+  await take("/home")({sections:[]});
+  await advance(10250);
+  await take("/home")(homeData([{id:42,title:"重连成功"}]));
+  assert.equal($("home-feed").hidden,false);
+  assert.equal($("search-results").dataset.loaded,"1");
+});
+
+test("自动重试有次数上限，恢复可见时只重新请求失败的首页", async () => {
+  const { $, take, advance, requests, document } = app();
+  for (const delay of [750,10250,10250]) {
+    await take("/home")(null,"未连通",400);
+    await advance(delay);
+  }
+  assert.match($("search-results").innerHTML,/重新加载/);
+  assert.ok(!requests.some(r=>r.url.endsWith("/home")));
+  document.fire("visibilitychange");
+  await take("/home")(homeData([{id:20}]));
+  document.fire("visibilitychange");
+  assert.ok(!requests.some(r=>r.url.endsWith("/home")));
+});
+
+test("离开首页、手动刷新或无权限时取消自动重试", async () => {
+  for (const action of ["leave","refresh","forbidden"]) {
+    const { $, take, advance, requests, tab } = app();
+    await take("/home")(null,"失败",action === "forbidden" ? 403 : 502);
+    if (action === "leave") tab("topics");
+    if (action === "refresh") {
+      $("refresh-status").fire();
+      await take("/home")(homeData([{id:31}]));
+    }
+    await advance(750);
+    assert.ok(!requests.some(r=>r.url.endsWith("/home")),action);
+  }
 });
 
 test("1.2.1202 未提供实时查询凭据时可选择目录，保留未同步前的设置", async () => {

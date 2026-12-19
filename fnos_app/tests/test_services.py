@@ -45,6 +45,22 @@ class DesktopAccessTests(unittest.TestCase):
         del h.headers['X-Trim-Userid']
         self.assertFalse(h.is_admin())
 
+    def test_desktop_and_index_paths_open_directly_without_redirects(self):
+        h = self.handler
+        with patch.object(server, 'GATEWAY_PREFIX', '/app/huangguo'):
+            for path in ('/app/huangguo', '/app/huangguo/', '/app/huangguo/index.html', '/', '/index.html'):
+                with self.subTest(entry=path):
+                    h.send_bytes.reset_mock()
+                    h.path = path + '?from=desktop'
+                    h.do_GET()
+                    h.send_json.assert_not_called()
+                    h.send_bytes.assert_called_once()
+                    page, mime = h.send_bytes.call_args.args
+                    self.assertTrue(mime.startswith('text/html'))
+                    self.assertIn(b'<base href="/app/huangguo/">', page)
+                    self.assertIn(b'id="startup"', page)
+                    self.assertIn(b'data-role="viewer"', page)
+
     def test_viewer_has_online_playback_and_private_records(self):
         h = self.handler
         h.headers['X-Trim-Isadmin'] = 'false'

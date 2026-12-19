@@ -15,6 +15,8 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent
 PACKAGE = ROOT / "huangguo"
+# fnOS manifest value -> CPU architecture in the download name.
+PLATFORMS = {"x86": "x86_64", "arm": "arm64"}
 # name on disk, npm archive path, entry, archive SHA-256, module SHA-256
 ASSETS = (
     ("trim-app.mjs", "@trimjs/web-app/-/web-app-0.7.0.tgz", "package/dist/index.js",
@@ -124,6 +126,22 @@ def check_source(src):
     return version
 
 
+def target_names(version, platform="both"):
+    targets = PLATFORMS if platform == "both" else (platform,)
+    return {key: f"{PACKAGE.name}-{version}-{PLATFORMS[key]}.fpk" for key in targets}
+
+
+def set_platform(src, platform):
+    """Edit the isolated staging copy only."""
+    if platform not in PLATFORMS:
+        raise ValueError(f"Unsupported fnOS platform: {platform}")
+    manifest = src / "manifest"
+    text, count = re.subn(r"(?m)^platform[ ]*=.*$", f"platform={platform}", manifest.read_text("utf8"))
+    if count != 1:
+        raise ValueError("Expected one platform in manifest")
+    manifest.write_text(text, encoding="utf8", newline="\n")
+
+
 def fix_unsigned_modes(fpk):
     """Windows fnpack omits executable bits. Never rewrite a signed archive."""
     fixed = fpk.with_suffix(".tmp")
@@ -134,7 +152,7 @@ def fix_unsigned_modes(fpk):
     fixed.replace(fpk)
 
 
-def verify(src, fpk):
+def verify(src, fpk, platform, version):
     with tarfile.open(fpk) as package:
         with tarfile.open(fileobj=io.BytesIO(package.extractfile("app.tgz").read())) as app:
             for path in src.rglob("*"):
@@ -142,11 +160,15 @@ def verify(src, fpk):
                     continue
                 internal = path.is_relative_to(src/"app")
                 name = path.relative_to(src/"app" if internal else src).as_posix()
+                if not internal and name.startswith("cmd/") and not package.getmember(name).mode & 0o111:
+                    raise ValueError(f"Packaged script is not executable: {name}")
                 content = (app if internal else package).extractfile(name).read()
                 if name == "manifest":
                     # fnpack aligns fields and computes the checksum during packaging.
                     original = manifest_fields(path.read_text("utf8"))
                     built = manifest_fields(content.decode("utf8"))
+                    if built.get("platform") != platform or built.get("version") != version:
+                        raise ValueError(f"Wrong platform or version in {fpk.name}")
                     if not original.items() <= built.items() or not built.get("checksum"):
                         raise ValueError("Packaged manifest differs")
                 elif content != path.read_bytes():
@@ -156,6 +178,8 @@ def verify(src, fpk):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--nosign", action="store_true", help="unsigned local installation only")
+    cli.add_argument("--platform", choices=("both", *PLATFORMS), default="both",
+                     help="target fnOS platform: x86 (x86_64), arm (ARM64) or both (default)")
     cli.add_argument("--overwrite", action="store_true", help="explicitly replace an existing build of the same version")
     cli.add_argument("--out", type=Path, help="output directory (default: dist/release or dist/local)")
     args = cli.parse_args()
@@ -168,36 +192,45 @@ def main():
     if not binary:
         cli.error("fnpack not found")
     args.out.mkdir(parents=True, exist_ok=True)
+    version = manifest_version((PACKAGE / "manifest").read_text("utf8"))
+    targets = target_names(version, args.platform)
+    for name in targets.values():
+        if not args.overwrite and any((args.out / (name + suffix)).exists() for suffix in ("", ".sha256")):
+            cli.error(f"{name} 或校验文件已存在，请先升级版本号。如需重建同一版本，使用 --overwrite。")
     with tempfile.TemporaryDirectory(dir=args.out.resolve()) as tmp:
-        src = shutil.copytree(PACKAGE, Path(tmp)/PACKAGE.name,
-                              ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store"))
-        prepare_version(src)
-        prepare_icons(src)
-        prepare_modules(src)
-        version = check_source(src)
-        dest = args.out / f"{src.name}-{version}.fpk"
-        if dest.exists() and not args.overwrite:
-            cli.error(f"{dest.name} 已存在，请先升级版本号。如需重建同一版本，使用 --overwrite。")
-        cmd = [binary, "build", "-d", src.name]
+        common = shutil.copytree(PACKAGE, Path(tmp) / "common",
+                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store"))
+        prepare_version(common)
+        prepare_icons(common)
+        prepare_modules(common)
+        check_source(common)
+        cmd = [binary, "build", "-d", PACKAGE.name]
         if args.nosign:
             cmd.append("--nosign")
-        subprocess.run(cmd, cwd=tmp, check=True)
-        built = Path(tmp)/(src.name + ".fpk")
-        if args.nosign and os.name == "nt":
-            fix_unsigned_modes(built)
-        verify(src, built)
-        digest = hashlib.sha256(built.read_bytes()).hexdigest()
-        # Publish from a sibling file so Windows inherits output-directory
-        # permissions instead of carrying the private build directory's ACL.
-        staged = args.out / f".{dest.name}.{uuid.uuid4().hex}.tmp"
-        try:
-            with built.open("rb") as source, staged.open("xb") as target:
-                shutil.copyfileobj(source, target)
-            staged.replace(dest)
-        finally:
-            staged.unlink(missing_ok=True)
-        dest.with_suffix(".fpk.sha256").write_text(f"{digest}  {dest.name}\n", encoding="ascii")
-        print(dest.resolve(), digest)
+        for platform, name in targets.items():
+            work = Path(tmp) / platform
+            src = shutil.copytree(common, work / PACKAGE.name)
+            set_platform(src, platform)
+            subprocess.run(cmd, cwd=work, check=True)
+            built = work / (PACKAGE.name + ".fpk")
+            if args.nosign and os.name == "nt":
+                fix_unsigned_modes(built)
+            verify(src, built, platform, version)
+            built.rename(Path(tmp) / name)
+        # Verify every requested package before publishing any of them.
+        for name in targets.values():
+            built, dest = Path(tmp) / name, args.out / name
+            digest = hashlib.sha256(built.read_bytes()).hexdigest()
+            # Copy beside the target to inherit its directory ACL on Windows.
+            staged = args.out / f".{name}.{uuid.uuid4().hex}.tmp"
+            try:
+                with built.open("rb") as source, staged.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                staged.replace(dest)
+            finally:
+                staged.unlink(missing_ok=True)
+            dest.with_suffix(".fpk.sha256").write_text(f"{digest}  {name}\n", encoding="ascii", newline="\n")
+            print(dest.resolve(), digest)
 
 
 if __name__ == "__main__":

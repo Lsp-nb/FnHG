@@ -1038,7 +1038,6 @@ html .settings-form,html .jobs {max-width:1000px;margin-inline:auto}
 #history-confirm {background:#c32d35;color:#fff;border:0;border-radius:22px;padding:0 16px}
 /* NAS tools share the same touch targets without affecting video controls. */
 :is(#panel-jobs,#panel-settings,#panel-library,#panel-recent) :is(.panel-head button,.job button,form button,form input,select) {min-height:44px}
-:is(#panel-recent,#panel-jobs) .icon-btn {width:44px}
 #panel-settings summary {line-height:44px}
 #panel-settings button:disabled {opacity:.55;cursor:wait}
 #panel-settings :is(input,select,textarea):focus,#lib-search :is(input,select):focus {box-shadow:0 0 0 3px var(--blue-soft)}

@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from build import manifest_fields, manifest_version
+from build import manifest_fields, manifest_version, target_names
 
 MANIFEST = 'fnos_app/huangguo/manifest'
 
@@ -27,11 +27,21 @@ def release_notes(version, changelog, summary):
         body = summary[len(version):].strip()
     if not body:
         body = f'飞牛黄果 v{version}'
-    return (f'{body}\n\n### 安装包\n\n'
-            f'- `huangguo-{version}.fpk`\n- `huangguo-{version}.fpk.sha256`\n\n'
-            '> [!WARNING]\n> 本包使用 fnpack --nosign 构建，未经飞牛开发者签名。'
-            '飞牛将未签名包限定为本地调试用途，并提示不要公开分发。'
-            '安装前请核对来源和 SHA-256。\n')
+    packages = target_names(version)
+    return f"""{body}
+
+### 按 NAS 的 CPU 选择一个安装包
+
+| NAS 处理器 | 安装包 | 校验文件 |
+| --- | --- | --- |
+| Intel / AMD（x86_64、AMD64） | `{packages['x86']}` | `{packages['x86']}.sha256` |
+| ARM 64 位（ARM64、aarch64） | `{packages['arm']}` | `{packages['arm']}.sha256` |
+
+在飞牛应用中心选择「手动安装」，上传对应的 `.fpk` 文件。校验文件和源码压缩包无需安装。
+
+> [!WARNING]
+> 本包使用 `fnpack --nosign` 构建，未经飞牛开发者签名。飞牛将未签名包限定为本地调试用途，并提示不要公开分发。安装前请核对来源和 SHA-256。
+"""
 
 
 def main():

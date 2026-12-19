@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#f5f5f7">
   <title>飞牛黄果</title>
+  <base href="/app/huangguo/">
   <script>
     (function () {
       try {
@@ -30,16 +31,23 @@
   </script>
   <script>
     (function () {
-      var p = location.pathname;
-      if (p.charAt(p.length - 1) !== "/") p += "/";
-      document.write('<base href="' + p + '">');
+      // The initial base also covers the browser's speculative asset requests.
+      const root = location.pathname.replace(/[/]+$/, "").replace(/[/]index[.]html$/i, "");
+      document.querySelector("base").href = location.origin + root + "/";
+      document.addEventListener("error", event => {
+        const link = event.target;
+        if (link.rel === "stylesheet" && !link.dataset.retried) {
+          link.dataset.retried = "1";
+          setTimeout(() => { link.href += "&retry=1"; }, 600);
+        }
+      }, true);
     })();
   </script>
-  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.0.1">
-  <link rel="stylesheet" href="style.css?v=0.0.1">
-  <link rel="stylesheet" href="browse.css?v=0.0.1">
-  <link rel="stylesheet" href="catalog.css?v=0.0.1">
-  <link rel="stylesheet" href="cinema.css?v=0.0.1">
+  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.0.2">
+  <link rel="stylesheet" href="style.css?v=0.0.2">
+  <link rel="stylesheet" href="browse.css?v=0.0.2">
+  <link rel="stylesheet" href="catalog.css?v=0.0.2">
+  <link rel="stylesheet" href="cinema.css?v=0.0.2">
 </head>
 <body>
   <svg class="svg-sprite" aria-hidden="true">
@@ -121,7 +129,7 @@
     <header class="site-head" id="site-head">
       <div class="topbar">
         <button class="site-brand" id="brand-home" aria-label="飞牛黄果首页">
-          <img src="fruit.svg?v=0.0.1" alt="" width="43" height="43">
+          <img src="fruit.svg?v=0.0.2" alt="" width="43" height="43">
           <span><b>飞牛</b>黄果<small>fnOS Native</small></span>
         </button>
         <nav id="tabs" aria-label="主导航">
@@ -140,7 +148,7 @@
           <button data-view="reviews">短剧剧评</button>
         </div>
         <button class="channel-toggle" aria-label="展开频道" aria-controls="tabs" aria-expanded="false"><svg class="icon"><use href="#i-arrow"/></svg></button>
-        <button id="quick-library" aria-controls="quick-panel" aria-expanded="false">我的片库<i></i></button>
+        <button id="quick-library" aria-controls="quick-panel" aria-expanded="false" aria-label="我的片库" title="我的片库"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg><span>我的片库</span><i></i></button>
         <button id="quick-search" aria-label="搜索剧名" aria-expanded="false" aria-controls="site-search"><svg class="icon"><use href="#i-search"/></svg><span>搜索短剧</span></button>
         <div id="site-search" role="search">
           <div class="query-box">
@@ -155,6 +163,7 @@
             <section id="suggest-guess"><b>猜你喜欢</b><div></div></section>
           </div>
         </div>
+        <button id="refresh-status" class="icon-btn" type="button" aria-label="刷新当前页" title="刷新当前页"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         <button id="quick-menu" aria-label="我的 NAS" title="我的 NAS" aria-controls="quick-panel" aria-expanded="false"><svg class="icon"><use href="#i-nas"/></svg><span>我的 NAS</span></button>
         <button id="personal-button" aria-controls="panel-personal" aria-label="我的记录" title="我的记录"><svg class="icon" aria-hidden="true"><use href="#i-profile"/></svg></button>
       </div>
@@ -171,7 +180,6 @@
         <button class="tab" data-tab="jobs"><svg class="nav-icon"><use href="#i-tasks"/></svg><span>下载任务</span><span id="job-badge" class="badge hidden">0</span></button>
         <button class="tab" data-tab="settings"><svg class="nav-icon"><use href="#i-settings"/></svg>设置</button>
         <button id="theme-toggle"><svg class="nav-icon"><use href="#i-moon"/></svg><span>切换深色</span></button>
-        <button id="refresh-status"><svg class="nav-icon"><use href="#i-refresh"/></svg>刷新当前页</button>
       </div>
     </nav>
     <main class="content">
@@ -180,7 +188,6 @@
           <div class="member-heading">
             <button id="personal-back" aria-label="返回上一页" title="返回上一页"><svg class="icon"><use href="#i-arrow"/></svg></button>
             <h2 id="personal-title">我的记录</h2>
-            <button id="member-refresh" aria-label="刷新记录" title="刷新记录"><svg class="icon"><use href="#i-refresh"/></svg></button>
             <button id="member-manage" aria-expanded="false" aria-controls="member-batch">管理</button>
           </div>
           <div class="member-controls">
@@ -268,17 +275,9 @@
             <div id="tag-strip" hidden><h2>热门标签</h2><div id="hot-tags"></div></div>
             <div id="home-sections"></div>
           </div>
-          <div id="home-tools" role="group" aria-label="首页快捷操作" hidden>
-            <button type="button" id="recently-seen" aria-controls="panel-personal" title="最近浏览">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4.25 4.25"/></svg>
-              <span>最近浏览</span>
-            </button>
-            <button type="button" id="to-top" title="回到顶部">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 20V3.5m-8 8 8-8 8 8"/></svg>
-              <span>回到顶部</span>
-            </button>
+          <div id="search-results" class="grid">
+            <div class="loading" role="status" id="startup">正在打开飞牛黄果…</div>
           </div>
-          <div id="search-results" class="grid"></div>
           <nav id="search-pages" class="catalog-pages" aria-label="搜索翻页" hidden></nav>
         </section>
 
@@ -309,9 +308,6 @@
                 <option value="50" selected>每模块 50</option>
                 <option value="100">每模块 100</option>
               </select>
-              <button id="recent-refresh" class="icon-btn" title="刷新" aria-label="刷新最近更新">
-                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
-              </button>
             </div>
           </div>
           <div id="recent-results" class="grid"></div>
@@ -364,9 +360,6 @@
             </div>
             <div class="history-tools">
               <button class="ghost" id="clear-history" disabled>清空记录</button>
-              <button id="jobs-refresh" class="icon-btn" title="刷新" aria-label="刷新任务">
-                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
-              </button>
             </div>
           </div>
           <div id="job-filters" aria-label="按任务状态筛选" role="group">
@@ -491,6 +484,16 @@
           </div>
         </section>
       </div>
+      <div id="home-tools" role="group" aria-label="页面快捷操作">
+        <button type="button" id="recently-seen" aria-controls="panel-personal" title="最近浏览">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4.25 4.25"/></svg>
+          <span>最近浏览</span>
+        </button>
+        <button type="button" id="to-top" title="回到顶部">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 20V3.5m-8 8 8-8 8 8"/></svg>
+          <span>回到顶部</span>
+        </button>
+      </div>
     </main>
   </div>
 
@@ -511,15 +514,42 @@
   </dialog>
 
   <div role="status" id="toast" class="toast hidden"></div>
-  <script src="state.js?v=0.0.1"></script>
-  <script src="hls.min.js?v=1.6.15"></script>
-  <script src="inline.js?v=0.0.1"></script>
-  <script src="orientation.js?v=0.0.1"></script>
-  <script src="artplayer.min.js?v=5.4.0"></script>
-  <script src="art-bridge.js?v=0.0.1"></script>
-  <script src="player.js?v=0.0.1"></script>
-  <script src="fn-access.js?v=0.0.1"></script>
-  <script src="app.js?v=0.0.1"></script>
+  <script>
+    (() => {
+      // The gateway can be ready for HTML before it can serve every asset.
+      const startup = document.getElementById("startup");
+      function recovery() {
+        if (startup.isConnected) startup.innerHTML = '页面组件加载较慢，<a href="./">重新打开</a>';
+      }
+      const watchdog = setTimeout(recovery, 12000);
+      function load(src, ready, retry = true) {
+        return new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = src;
+          script.onload = () => ready && !ready() ? script.onerror() : resolve();
+          script.onerror = () => {
+            script.remove();
+            if (retry) setTimeout(() => resolve(load(src + "&retry=1", ready, false)), 600);
+            else reject(new Error(src));
+          };
+          document.head.appendChild(script);
+        });
+      }
+      // Start browsing without waiting for the player bundles or the fnOS SDK.
+      load("state.js?v=0.0.2", () => typeof createPageState === "function")
+        .then(() => load("app.js?v=0.0.2", () => !startup.isConnected))
+        .catch(recovery).finally(() => clearTimeout(watchdog));
+      window.hgAccessReady = load("fn-access.js?v=0.0.2", () => !!window.FnAccess).catch(() => {});
+      window.hgPlayerReady = Promise.all([
+        load("inline.js?v=0.0.2", () => typeof InlineMovie === "function"),
+        load("orientation.js?v=0.0.2", () => typeof phoneTurn === "function"),
+        load("hls.min.js?v=1.6.15", () => !!window.Hls),
+        load("player.js?v=0.0.2", () => typeof mountPlayer === "function"),
+        load("artplayer.min.js?v=5.4.0", () => !!window.Artplayer)
+          .then(() => load("art-bridge.js?v=0.0.2", () => typeof mountArt === "function"))
+      ]).then(() => true, () => false);
+    })();
+  </script>
 </body>
 </html>
 

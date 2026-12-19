@@ -36,7 +36,7 @@ GATEWAY_PREFIX = (os.environ.get("GATEWAY_PREFIX") or "/app/huangguo").rstrip("/
 SOCKET_PATH = os.environ.get("SOCKET_PATH") or ""
 PORT = int(os.environ.get("PORT") or 0)
 WWW_DIR = APP_DIR / "www"
-VERSION = "0.0.1"
+VERSION = "0.0.2"
 VERSION_LABEL = "正式版"
 # Operations open to a signed-in non-administrator. All NAS operations are
 # administrator-only even if the desktop entry is visible to all users.
@@ -232,12 +232,8 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             raw_path = unquote(parsed.path)
-            if GATEWAY_PREFIX and raw_path == GATEWAY_PREFIX:
-                self.send_response(302)
-                self.send_header("Location", GATEWAY_PREFIX + "/")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
+            # The fnOS desktop opens the bare prefix in an iframe. Serve it
+            # directly so the gateway need not redirect a newly opened tab.
             path = raw_path
             if path.startswith(GATEWAY_PREFIX):
                 path = path[len(GATEWAY_PREFIX):] or "/"
@@ -304,6 +300,7 @@ class AppHandler(BaseHTTPRequestHandler):
     def send_bytes(self, data, content_type, status=200, cache=True):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=86400" if cache else "no-store")
         self.end_headers()
@@ -667,6 +664,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
 if UnixStreamServer is not None:
     class UnixHTTPServer(ThreadingMixIn, UnixStreamServer):
+        request_queue_size = 64
         daemon_threads = True
         allow_reuse_address = True
 else:

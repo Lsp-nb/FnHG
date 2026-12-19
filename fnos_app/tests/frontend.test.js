@@ -193,22 +193,28 @@ test("记录管理只能移除选中项，保留喜欢的具体集数，最后�
   assert.equal($("member-target").value,1);
 });
 
-test("移除底部菜单后，顶部仍能进入片库、设置和任务并显示任务数", async () => {
-  assert.doesNotMatch(html, /app-footer|utility-nav|id="discover"/);
+test("顶部四宫格菜单合并片库与 NAS 功能，仍显示下载任务数", async () => {
+  assert.doesNotMatch(html, /app-footer|utility-nav|id="discover"|id="quick-library"/);
+  const header = html.split("</header>")[0];
+  assert.equal(header.match(/aria-controls="quick-panel"/g).length, 1);
+  assert.match(header, /id="quick-menu".*href="#i-grid"/);
   const panel = html.match(/<nav id="quick-panel"[\s\S]*?<\/nav>/)[0];
   for (const key of ["library","recent","settings","jobs"]) assert.ok(panel.includes('data-tab="' + key + '"'));
   assert.ok(!panel.includes('id="refresh-status"'));
   assert.ok(html.split("</header>")[0].includes('id="refresh-status"'));
   for (const id of ["job-badge","theme-toggle"]) assert.ok(panel.includes('id="' + id + '"'));
   const { $, take, tab } = app();
-  $("quick-panel").style.setProperty = () => {};
-  $("quick-library").fire();
-  assert.equal($("quick-nas").hidden, true);
+  $("quick-menu").fire();
+  assert.equal($("quick-panel").hidden, false);
+  assert.ok(!$("quick-collection").hidden && !$("quick-nas").hidden);
+  $("quick-menu").fire();
+  assert.equal($("quick-panel").hidden, true);
+  $("quick-menu").fire();
   $("quick-downloaded").fire();
   await take("/downloaded")([]);
   assert.equal($("quick-panel").hidden, true);
   $("quick-menu").fire();
-  assert.equal($("quick-nas").hidden, false);
+  assert.equal($("quick-panel").hidden, false);
   tab("jobs");
   await take("/jobs")([{id:"a",status:"running"}]);
   assert.equal($("quick-panel").hidden, true);
@@ -409,6 +415,77 @@ function homeData(items, extra = {}) {
 function firstGrid($) {
   return $("home-sections").children[0].children[1];
 }
+
+test("设置只显示版本号，升级后停留在首页，新安装仍可引导选择目录", async () => {
+  for (const guided of [false, true]) {
+    const { $, take, requests } = app();
+    $("modal").classList.add("hidden");
+    await take("/home")(homeData([{id:1, title:"首页推荐"}]));
+    await take("/status")({version:"0.0.3", version_label:"正式版", is_admin:true, setup_storage:guided});
+    assert.equal($("app-version").textContent, "v0.0.3");
+    assert.equal(requests.some(r => r.url.endsWith("/settings")), guided);
+    if (guided) assert.equal($("storage-welcome").hidden, false);
+    else assert.equal($("home-feed").hidden, false);
+  }
+});
+
+function mockFeatureImage($) {
+  const cover = $("feature-cover");
+  const img = new Element();
+  const src = "/hg/api/image?url=photo%3Fauth_key%3D123";
+  img.src = src;
+  img.getAttribute = () => src;
+  img.closest = () => cover;
+  img.isConnected = true;
+  img.complete = true;
+  img.naturalWidth = 0;
+  cover.querySelectorAll = () => [img];
+  return img;
+}
+
+test("轮播图出错后只重试该图，保留签名，可切换到备用封面", async () => {
+  const { $, take, advance, requests } = app({mobile:true});
+  const img = mockFeatureImage($);
+  img.dataset.backup = "/hg/api/image?url=cover";
+  const original = img.src;
+  await take("/home")(homeData([{id:1, cover:"cover", mobile_banner:"photo?auth_key=123"}]));
+  assert.match($("feature-cover").innerHTML, /data-backup="\/hg\/api\/image\?url=cover"/);
+  img.fire("error");
+  await advance(350);
+  assert.equal(img.src, original + "&retry=1");
+  img.fire("error");
+  await advance(1200);
+  assert.equal(img.src, img.dataset.backup);
+  img.naturalWidth = 200;
+  img.fire("load");
+  assert.equal(img.style.opacity, "");
+  assert.equal(img.events.error, undefined);
+  assert.ok(!requests.some(r => r.url.endsWith("/home")));
+});
+
+test("失败图片重试次数有限，已移除的轮播图不再请求", async () => {
+  for (const removed of [false,true]) {
+    const { $, take, advance } = app();
+    const img = mockFeatureImage($);
+    const original = img.src;
+    await take("/home")(homeData([{id:1,cover:"photo?auth_key=123"}]));
+    img.fire("error");
+    img.isConnected = !removed;
+    await advance(350);
+    if (removed) {
+      assert.equal(img.src, original);
+      continue;
+    }
+    img.fire("error");
+    await advance(1200);
+    img.fire("error");
+    await advance(3000);
+    assert.equal(img.src, original + "&retry=3");
+    img.fire("error");
+    assert.match($("feature-cover").innerHTML, /illustration/);
+    assert.equal(img.events.error, undefined);
+  }
+});
 
 test("首页保留站点顺序和续播集数，已下载使用单独的列表", async () => {
   const { $, take, requests } = app();
@@ -660,6 +737,61 @@ test("旋转后拖动进度条按画面方向预览，松手提交，取消恢�
   }
   assert.equal(saves,3);
   controls.dispose();
+});
+
+test("iPhone 分片遇到临时错误最多补两次，取消、授权错误和范围结束不重试", async () => {
+  let response, cancelled = 0;
+  const InlineMovie = vm.runInNewContext(readFileSync(join(www, "inline.js"), "utf8") + "\nInlineMovie",
+    {EventTarget, fetch: async () => response});
+  const url = "https://nas.invalid/api/hls/private/2";
+  for (const status of [200, 206, 416]) {
+    response = {ok:status < 300, status};
+    assert.equal(await InlineMovie.fetchHls(url), response);
+  }
+  for (const status of [502, 503, 504, 403, 410, 404]) {
+    response = {ok:false, status, body:{async cancel() {cancelled++;}}};
+    await assert.rejects(InlineMovie.fetchHls(url), error => {
+      assert.equal(error.status, status);
+      assert.doesNotMatch(error.message, /nas\.invalid|private/);
+      assert.deepEqual([1,2,3].map(n => InlineMovie.retryDelay(n, error)),
+        status >= 500 ? [.4,1,null] : [null,null,null]);
+      return true;
+    });
+  }
+  assert.equal(cancelled, 6);
+  assert.equal(InlineMovie.retryDelay(1, {name:"AbortError"}), null);
+});
+
+test("iPhone 取片时会话过期只重新获取一次，失败提示不泄露播放路径", async () => {
+  const document = new Element();
+  const el = id => document.querySelector(id);
+  document.getElementById = el;
+  document.createElement = () => new Element();
+  Object.assign(el("play-line"), {options:[], selectedOptions:[], value:"auto"});
+  const {InlineMovie, InlinePlaybackError} = vm.runInNewContext(
+    readFileSync(join(www, "inline.js"), "utf8") + "\n({InlineMovie, InlinePlaybackError})",
+    {EventTarget, fetch:async () => ({ok:false, status:403})});
+  const surface = el("play-start");
+  surface.getBoundingClientRect = () => ({left:0, width:300});
+  el("inline-seek").style.setProperty = () => {};
+  const video = el("screen");
+  Object.assign(video, {paused:true, ctx:{suspend:async()=>{}}, pause(){}, clear(){},
+    async open(url,hls) {assert.ok(hls); await InlineMovie.fetchHls(url);}});
+  const context = {InlineMovie:class {static limitation(){return "";} constructor(){return video;}},
+    InlinePlaybackError, document, mountArt, navigator:{userAgent:"iPhone"},
+    window:{addEventListener(){},removeEventListener(){}},setTimeout,clearTimeout};
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountPlayer",context);
+  let plays = 0, releases = 0;
+  const dispose = mount({id:1,total:1}, async path => {
+    if (path === "/release") {releases++; return;}
+    return {kind:"hls",path:"/hls/private" + ++plays + "/0.m3u8",line:"main"};
+  }, "https://nas.invalid/api", true);
+  await new Promise(setImmediate);
+  assert.equal(plays, 2);
+  assert.equal(releases, 2);
+  assert.match(el("play-message").textContent, /403.*重试/);
+  assert.doesNotMatch(el("play-message").textContent, /private|nas\.invalid/);
+  dispose();
 });
 
 test("播放不主动全屏，点按暂停，长按临时加速，强制全屏仅退出一次", async () => {

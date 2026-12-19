@@ -214,8 +214,11 @@
 
   function coverHtml(url, title, cls = "", src = imgUrl(url), priority = "auto") {
     const loading = priority === "high" ? "eager" : "lazy";
+    const backup = imgUrl(url);
+    const alternate = backup && backup !== src ? ' data-backup="' + esc(backup) + '"' : "";
     const content = src
-      ? '<img loading="' + loading + '" fetchpriority="' + priority + '" src="' + esc(src) + '" alt="' + esc(title) + '">'
+      ? '<img loading="' + loading + '" decoding="async" fetchpriority="' + priority + '"' + alternate +
+        ' src="' + esc(src) + '" alt="' + esc(title) + '">'
       : fallbackArt(title);
     return '<div class="cover ' + cls + '">' + content + '</div>';
   }
@@ -223,12 +226,39 @@
   function attachCoverFallback(root) {
     if (!root) return;
     root.querySelectorAll("img").forEach((img) => {
+      const src = img.getAttribute("src");
+      if (!src) return;
+      const delays = [350, 1200, 3000];
+      let attempt = 0;
+      let waiting = false;
       const fail = () => {
-        const cover = img.closest(".cover");
-        if (cover) cover.innerHTML = fallbackArt(img.alt);
+        if (waiting || img.naturalWidth) return;
+        if (attempt >= delays.length) {
+          img.removeEventListener("error", fail);
+          img.style.opacity = "";
+          const cover = img.closest(".cover");
+          if (cover) cover.innerHTML = fallbackArt(img.alt);
+          return;
+        }
+        waiting = true;
+        const delay = delays[attempt++];
+        img.style.opacity = "0";
+        setTimeout(() => {
+          if (!img.isConnected || img.naturalWidth) return;
+          waiting = false;
+          // Keep the signed URL inside the encoded parameter intact.
+          const backup = img.dataset.backup;
+          img.src = backup && attempt >= 2
+            ? backup + (attempt === 2 ? "" : "&retry=1")
+            : src + "&retry=" + attempt;
+        }, delay);
       };
-      img.addEventListener("error", fail, {once:true});
-      if (img.complete && !img.naturalWidth) fail();
+      img.addEventListener("error", fail);
+      img.addEventListener("load", () => {
+        img.style.opacity = "";
+        img.removeEventListener("error", fail);
+      }, {once:true});
+      if (img.complete && img.currentSrc && !img.naturalWidth) fail();
     });
   }
 
@@ -272,29 +302,23 @@
     };
   }
 
-  let quickOwner;
+  const quickButton = $("#quick-menu");
+  const quickPanel = $("#quick-panel");
   function closeQuick() {
-    $("#quick-panel").hidden = true;
-    quickOwner?.setAttribute("aria-expanded", "false");
-    quickOwner = null;
+    quickPanel.hidden = true;
+    quickButton.setAttribute("aria-expanded", "false");
   }
-  function showQuick(id) {
-    const owner = $("#" + id);
-    const same = quickOwner === owner;
-    closeQuick();
-    if (same) return;
-    quickOwner = owner;
-    owner.setAttribute("aria-expanded", "true");
-    const panel = $("#quick-panel");
-    panel.style.setProperty("--pop-top", "var(--bar-height)");
-    panel.hidden = false;
-    $("#quick-nas").hidden = id !== "quick-menu";
-    $("#quick-collection").hidden = id === "quick-menu";
-    const bounds = owner.getBoundingClientRect?.();
-    if (bounds) panel.style.setProperty("--pop-x", (bounds.left + bounds.width / 2) + "px");
-    const first = isAdmin ? $(id === "quick-menu" ? "#quick-nas" : "#quick-collection").querySelector("button") :
-      $(id === "quick-menu" ? "#theme-toggle" : "#quick-history");
-    first?.focus?.({preventScroll:true});
+  function toggleQuick() {
+    if (!quickPanel.hidden) return closeQuick();
+    closeBlog();
+    closeSearch();
+    expandChannels(false);
+    const bounds = quickButton.getBoundingClientRect?.();
+    if (bounds) quickPanel.style.setProperty("--pop-x", (bounds.left + bounds.width / 2) + "px");
+    quickButton.setAttribute("aria-expanded", "true");
+    quickPanel.hidden = false;
+    quickPanel.scrollTop = 0;
+    $(isAdmin ? "#quick-downloaded" : "#quick-history").focus?.({preventScroll:true});
   }
   function expandChannels(open) {
     $("#tabs").classList.toggle("expanded",open);
@@ -608,9 +632,7 @@
     }
     $("#blog-toggle").addEventListener("click", () => { if (blog.hidden) openBlog(); else closeBlog(); });
     $$("button",blog).forEach(b => b.onclick = () => channel("chigua",b.dataset.view));
-    for (const id of ["quick-library", "quick-menu"]) {
-      $("#" + id).addEventListener("click", () => { closeSearch(); expandChannels(false); showQuick(id); });
-    }
+    quickButton.addEventListener("click", toggleQuick);
     $(".channel-toggle").addEventListener("click", () => {
       closeQuick();
       expandChannels(!$("#tabs").classList.contains("expanded"));
@@ -635,14 +657,14 @@
     });
     document.addEventListener("pointerdown", e => {
       if (!blog.contains(e.target) && !$("#blog-toggle").contains(e.target)) closeBlog();
-      if (quickOwner && !quickOwner.contains(e.target) && !$("#quick-panel").contains(e.target)) closeQuick();
+      if (!quickPanel.hidden && !quickButton.contains(e.target) && !quickPanel.contains(e.target)) closeQuick();
       if (!$("#site-search").contains(e.target) && !$("#quick-search").contains(e.target)) closeSearch();
       if (!$("#site-head").contains(e.target)) expandChannels(false);
     });
     document.addEventListener("keydown", e => {
       if (e.key === "Escape") {
         closeBlog();
-        quickOwner?.focus?.({preventScroll:true});
+        if (!quickPanel.hidden) quickButton.focus({preventScroll:true});
         closeQuick();
         expandChannels(false);
         closeSearch();
@@ -691,7 +713,7 @@
     if (state.featured.length < 2 || reducedMotion?.matches) return;
     slideTimer = setTimeout(() => {
       const hero = $("#spotlight");
-      if (state.tab === "search" && !disposePlayer && !quickOwner && $("#suggestions").hidden &&
+      if (state.tab === "search" && !disposePlayer && quickPanel.hidden && $("#suggestions").hidden &&
           document.visibilityState === "visible" && !hero.matches(":focus-within") &&
           !(globalThis.matchMedia?.("(hover: hover)").matches && hero.matches(":hover")) &&
           hero.getBoundingClientRect().bottom > 0) {
@@ -719,11 +741,11 @@
     const art = $("#feature-art");
     const main = $("#feature-cover");
     const image = it => (mobile && it.mobile_banner) || it.banner || it.cover;
-    main.innerHTML = coverHtml(image(item), title, "", undefined, "high");
+    main.innerHTML = coverHtml(item.cover, title, "", imgUrl(image(item)), "high");
     attachCoverFallback(main);
     art.innerHTML = !mobile || picks.length < 2 ? "" : [-1,1].map(offset => {
       const pick = picks[at(state.featureIndex + offset)];
-      return coverHtml(image(pick), pick.title, "offset-" + offset);
+      return coverHtml(pick.cover, pick.title, "offset-" + offset, imgUrl(image(pick)), "low");
     }).join("");
     attachCoverFallback(art);
     $("#feature-title").textContent = title;
@@ -908,7 +930,7 @@
   function updateJobBadge(jobs) {
     const count = jobs.filter((j) => ["running", "queued", "cancelling"].includes(j.status)).length;
     const badge = $("#job-badge");
-    $("#quick-menu").dataset.busy = String(count > 0);
+    quickButton.dataset.busy = String(count > 0);
     badge.textContent = count;
     badge.classList.toggle("hidden", count === 0);
   }
@@ -975,7 +997,7 @@
       }
       renderRoutes(st.routes, st.site_error ? "" : st.site);
       const verEl = $("#app-version");
-      if (verEl) verEl.textContent = st.version ? ["v" + st.version, st.version_label].filter(Boolean).join(" ") : "";
+      if (verEl) verEl.textContent = st.version ? "v" + st.version : "";
       const fields = [
         ["当前站点", st.site || "未连接"],
         ["网络代理", st.proxy_count ? "已配置 " + st.proxy_count + " 条" : "直连"],
@@ -1903,6 +1925,7 @@
         <button id="post-cancel" class="ghost">关闭</button></footer>
       </article>`);
       $(".modal-card").classList.add("reading");
+      attachCoverFallback($(".post-reader"));
       const record = recordInfo(m, "post");
       const progress = rememberView(record);
       bindReactions(m, record);

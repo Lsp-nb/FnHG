@@ -3,4 +3,8 @@
 LOG="${TRIM_PKGVAR:-/tmp}/upgrade.log"
 mkdir -p "${TRIM_PKGVAR:-/tmp}" 2>/dev/null || true
 echo "$(date '+%Y-%m-%d %H:%M:%S') upgrade_callback" >> "$LOG" 2>/dev/null || true
+# The directory picker is a fresh-install prompt. Keep the saved path on upgrade.
+if [[ -n "${TRIM_PKGVAR:-}" && -d "$TRIM_PKGVAR/.choose-download-dir" ]]; then
+  rmdir -- "$TRIM_PKGVAR/.choose-download-dir" || echo "Could not clear storage prompt" >> "$LOG"
+fi
 exit 0

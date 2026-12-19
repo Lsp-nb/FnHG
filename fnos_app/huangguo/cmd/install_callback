@@ -8,7 +8,7 @@ echo "$(date '+%Y-%m-%d %H:%M:%S') install_callback" >> "$LOG" 2>/dev/null || tr
 # Remember only the setup choice. Custom folder access requires a system grant.
 if [[ -n "${TRIM_PKGVAR:-}" ]]; then
   marker="$TRIM_PKGVAR/.choose-download-dir"
-  if [[ "${wizard_storage_mode:-choose}" == choose ]]; then
+  if [[ "${wizard_storage_mode:-choose}" == choose && ! -f "$TRIM_PKGVAR/browser.id" && ! -f "$TRIM_PKGVAR/config.json" ]]; then
     mkdir -p -- "$marker" || exit 1
   elif [[ -d "$marker" ]]; then
     rmdir -- "$marker" || exit 1

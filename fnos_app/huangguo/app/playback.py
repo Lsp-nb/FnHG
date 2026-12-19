@@ -1,5 +1,6 @@
 """Gateway-bound playback of indexed downloads and site-issued HLS playlists."""
 from pathlib import Path
+import http.client
 import os
 import stat
 import re
@@ -139,10 +140,13 @@ class Playlist:
         self.initial = None
         self.urls = {}
         self.lock = threading.Lock()
-        self.headers = {"User-Agent": HEADERS["User-Agent"], "Referer": base + "/"}
+        site = urlsplit(base)
+        origin = site.scheme + "://" + site.netloc.rsplit("@", 1)[-1] + "/"
+        self.headers = {"User-Agent": HEADERS["User-Agent"], "Referer": origin}
+        self.auth_headers = {}
         for name, value in source.get("headers", {}).items():
             if name.lower() in ("x-cdn-app", "x-cdn-auth") and not any(c in value for c in "\r\n"):
-                self.headers[name] = value
+                self.auth_headers[name] = value
         self.host = urlsplit(source["url"]).hostname
         self.add(source["url"])
 
@@ -202,14 +206,24 @@ class Playlist:
             url = next((u for u, k in self.urls.items() if k == key), None)
         if not url:
             raise HGCoreError("无效片段")
-        headers = self.headers.copy() if urlsplit(url).hostname == self.host else {}
+        # Playlists and segments can live on different approved CDNs. Keep
+        # playback context on both, but scope credentials to the original host.
+        headers = self.headers.copy()
+        if urlsplit(url).hostname == self.host:
+            headers.update(self.auth_headers)
         if byte_range and re.fullmatch(r"bytes=\d+-\d*", byte_range):
             headers["Range"] = byte_range
         req = urllib.request.Request(url, headers=headers)
         with self.open(req) as res:
-            data = res.read((16 << 20) + 1)
+            try:
+                data = res.read((16 << 20) + 1)
+            except http.client.IncompleteRead as exc:
+                raise HGCoreError("分片读取不完整") from exc
             if len(data) > 16 << 20:
                 raise HGCoreError("分片过大")
+            length = res.headers.get("Content-Length")
+            if not data or (length and length.isdecimal() and len(data) != int(length)):
+                raise HGCoreError("分片读取不完整")
             if data.startswith((b"#EXTM3U", b"\xef\xbb\xbf#EXTM3U")):
                 return self.rewrite(url, data), "application/vnd.apple.mpegurl", None
             if key == "0":
@@ -361,12 +375,15 @@ class Playback:
                 return handler.send_error(403)
             self.sessions[token] = (time.monotonic() + 600, owner, session[2])
         slots = self.state.media.slots
-        if not slots.acquire(False):
+        if not slots.acquire(timeout=0.5):
             return handler.send_error(503)
         try:
             handler.connection.settimeout(15)
             try:
                 data, mime, span = session[2].fetch(key, handler.headers.get("Range"))
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                return handler.send_error(416 if exc.code == 416 else 502)
             except (OSError, ValueError, HGCoreError):
                 return handler.send_error(502)
             handler.send_response(206 if span else 200)

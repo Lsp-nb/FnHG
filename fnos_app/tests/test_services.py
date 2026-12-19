@@ -18,6 +18,97 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, STATE_DIR=tmp,
 sys.path.pop(0)
 
 
+class ImageTests(unittest.TestCase):
+    url = "https://pic.hfdqcn.cn/upload_01/upload/a.jpeg?auth_key=1800000000-0-0-" + "a" * 32
+    data = b"\xff\xd8" + bytes(120) + b"\xff\xd9"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cache = patch.object(server, "CACHE_DIR", Path(tmp.name))
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.handler = server.AppHandler.__new__(server.AppHandler)
+        self.handler.send_bytes = Mock()
+        self.handler.state = Mock()
+        self.fetch = self.handler.state.get_client.return_value.image_bytes
+        self.fetch.return_value = self.data, "jpg"
+
+    def test_reuse_cached_picture_after_signature_rotation_only(self):
+        h = self.handler
+        h.handle_image(self.url)
+        h.handle_image(self.url.replace("1800000000", "1800000300"))
+        self.fetch.assert_called_once_with(self.url, preview=True)
+        h.send_bytes.assert_called_with(self.data, "image/jpeg")
+        h.handle_image(self.url + "&width=300")
+        h.handle_image(self.url.replace("a.jpeg", "b.jpeg"))
+        self.assertEqual(self.fetch.call_count, 3)
+        with self.assertRaises(hg_site.HGCoreError):
+            h.handle_image(self.url.replace("pic.hfdqcn.cn", "pic.hfdqcn.cn.invalid"))
+
+    def test_migrate_old_cache_and_recover_from_bad_data(self):
+        h = self.handler
+        legacy = h.image_cache_path(self.url).with_suffix(".jpg")
+        legacy.write_bytes(self.data)
+        h.handle_image(self.url)
+        legacy.unlink()
+        h.handle_image(self.url[:-1] + "b")
+        self.fetch.assert_not_called()
+        next(server.CACHE_DIR.glob("*.jpg")).write_bytes(self.data[:-2])
+        self.fetch.side_effect = [hg_site.HGCoreError("offline"), (self.data, "jpg")]
+        with self.assertRaises(hg_site.HGCoreError):
+            h.handle_image(self.url)
+        h.handle_image(self.url)
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_concurrent_requests_share_one_fetch(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor, Future
+        started, waiting = threading.Event(), threading.Event()
+
+        class SignalFuture(Future):
+            def result(self):
+                waiting.set()
+                return super().result()
+
+        def fetch(url, preview):
+            started.set()
+            self.assertTrue(waiting.wait(3))
+            return self.data, "jpg"
+
+        self.fetch.side_effect = fetch
+        with patch.object(server, "Future", SignalFuture), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.handler.handle_image, self.url)
+            self.assertTrue(started.wait(3))
+            self.handler.handle_image(self.url)
+            first.result(timeout=3)
+        self.fetch.assert_called_once()
+        self.assertEqual(self.handler.send_bytes.call_count, 2)
+
+    def test_reset_then_reuse_healthy_connection_with_signed_path(self):
+        client = hg_site.HttpClient("https://example.com")
+        broken, healthy = Mock(), Mock()
+        broken.getresponse.side_effect = ConnectionResetError()
+        healthy.getresponse.return_value = Mock(status=200, will_close=False)
+        healthy.getresponse.return_value.read.return_value = self.data
+        with patch.object(hg_site.http.client, "HTTPSConnection", side_effect=[broken, healthy]) as connect, \
+                patch.object(hg_site.time, "sleep"):
+            self.assertEqual(client.get_image(self.url), self.data)
+            other = self.url.replace("a.jpeg", "b.jpeg")
+            self.assertEqual(client.get_image(other), self.data)
+        broken.close.assert_called_once()
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual(healthy.request.call_args.args, ("GET", other.split(".cn")[1]))
+
+    def test_failed_direct_connection_uses_configured_proxy(self):
+        client = hg_site.HttpClient("https://example.com", proxy="http://proxy.invalid")
+        with patch.object(client._images, "fetch", side_effect=TimeoutError()), \
+                patch.object(client, "request", return_value=self.data) as request:
+            self.assertEqual(client.get_image(self.url), self.data)
+        self.assertFalse(request.call_args.kwargs["prefer_direct"])
+        self.assertEqual(request.call_args.kwargs["retries"], 0)
+
+
 class DesktopAccessTests(unittest.TestCase):
     def setUp(self):
         from email.message import Message
@@ -451,6 +542,41 @@ class PlaybackTests(unittest.TestCase):
             with self.assertRaises(self.pb.HGCoreError):
                 pl.add(bad)
 
+    def test_cross_cdn_segments_keep_origin_but_not_credentials(self):
+        url = "https://yd-lphu-hls.bustvg.cn/main.m3u8"
+        source = {"url": url, "headers": {"x-cdn-auth": "test", "x-cdn-app": "app"}}
+        pl = self.pb.Playlist(source, "https://pku.kovhqpvfbfi.cc/path?query")
+        playlist = (b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://tp2.hfdqcn.cn/file.key"\n'
+                    b'https://tp2.hfdqcn.cn/seg.ts\n')
+        with patch.object(pl, "open") as opened:
+            response = opened.return_value.__enter__.return_value
+            response.headers = {}
+            response.read.side_effect = [playlist, b"test", b"segment"]
+            pl.fetch("0", None)
+            pl.fetch("1", None)
+            pl.fetch("2", "bytes=0-1023")
+        requests = [call.args[0] for call in opened.call_args_list]
+        for req in requests:
+            self.assertEqual(req.get_header("Referer"), "https://pku.kovhqpvfbfi.cc/")
+            self.assertEqual(req.get_header("User-agent"), self.pb.HEADERS["User-Agent"])
+        self.assertEqual(requests[0].get_header("X-cdn-auth"), "test")
+        for req in requests[1:]:
+            self.assertIsNone(req.get_header("X-cdn-auth"))
+            self.assertIsNone(req.get_header("X-cdn-app"))
+        self.assertEqual(requests[2].get_header("Range"), "bytes=0-1023")
+
+    def test_truncated_segments_are_not_served_as_success(self):
+        from http.client import IncompleteRead
+        pl = self.pb.Playlist({"url": "https://test.tjyyjk.cn/index.m3u8"}, "https://huangguoai.com")
+        key = pl.add("https://test.tjyyjk.cn/chunk.ts")
+        with patch.object(pl, "open") as opened:
+            response = opened.return_value.__enter__.return_value
+            response.headers = {"Content-Length": "8"}
+            response.read.side_effect = [b"", b"partial", IncompleteRead(b"partial")]
+            for _ in range(3):
+                with self.assertRaisesRegex(self.pb.HGCoreError, "不完整"):
+                    pl.fetch(key, None)
+
     def test_gateway_identity_required(self):
         handler = Mock(headers={})
         with patch.object(server, "SOCKET_PATH", "/app.sock"):
@@ -576,12 +702,82 @@ class RouteTests(unittest.TestCase):
     def test_discovery_and_cache(self):
         script = "var subdomains=['thu','bad.site'];var urls=['gcnvuvpqf.cc/','invalid.cc/']"
         site = "https://thu.gcnvuvpqf.cc"
-        self.assertEqual(routes.mirrors(script), routes.SEEDS + [site])
+        self.assertEqual(routes.verified_sites({routes.BACKUP: routes.published_urls(script, routes.BACKUP)}),
+                         routes.SEEDS + [site])
         self.routes.sites.extend([site, "https://other.invalid"])
         self.routes.remember(site)
         loaded = routes.Routes(self.state, self.routes.path)
         self.assertEqual(loaded.candidates()[0], site)
         self.assertNotIn("https://other.invalid", loaded.sites)
+
+    def test_refresh_uses_verified_mirrors_and_replaces_retired_cache(self):
+        old = "https://thu.gcnvuvpqf.cc"
+        self.routes.sites.append(old)
+        self.routes.remember(old)
+        new = ["https://thu.qgfhbtzekrm.cc", "https://pku.kovhqpvfbfi.cc"]
+        http = Mock()
+        http.request.side_effect = [b'<script src="publish.js?20261218-2">',
+            b"var subdomains=['thu','pku'];var urls=['qgfhbtzekrm.cc/','kovhqpvfbfi.cc/']"]
+        offline = Mock()
+        offline.request.side_effect = TimeoutError()
+        self.routes.http = lambda url: http if url == routes.PUBLISHERS[2] else offline
+        self.routes.measure = {new[0]: 100, new[1]: 70}.get
+        self.routes.run("refresh")
+        self.assertEqual(self.routes.sites, routes.SEEDS + new)
+        self.assertNotIn(old, self.routes.candidates())
+        self.assertEqual(routes.Routes(self.state, self.routes.path).sites, routes.SEEDS + new)
+        self.assertEqual(http.request.call_args.args, ("GET", "/publish.js?20261218-2"))
+        self.state.use_site.assert_called_once_with(new[1], "")
+
+    def test_backup_publisher_on_timeout_or_unrecognized_content(self):
+        for failures in ([TimeoutError()], [b'<script src="https://other.invalid/publish.js">'],
+                         [b'<script src="publish.js">', b"subdomains=['thu'];urls=['unknown.cc/']"]):
+            primary, backup = Mock(), Mock()
+            primary.request.side_effect = failures
+            backup.request.side_effect = [b"<script src = '/publish.js?v=123'>",
+                                          b"subdomains=['thu'];urls=['qgfhbtzekrm.cc/']"]
+            offline = Mock()
+            offline.request.side_effect = TimeoutError()
+            def client(url):
+                return {routes.PUBLISHERS[2]: primary, routes.BACKUP: backup}.get(url, offline)
+            self.routes.http = Mock(side_effect=client)
+            self.assertEqual(self.routes.discover(), routes.SEEDS + ["https://thu.qgfhbtzekrm.cc"])
+            self.assertCountEqual([c.args[0] for c in self.routes.http.call_args_list],
+                                  [*routes.PUBLISHERS, routes.BACKUP])
+            self.assertEqual(backup.request.call_args.args, ("GET", "/publish.js?v=123"))
+
+    def test_direct_links_and_generated_mirrors_are_combined_once(self):
+        github, gitlab, pages, backup = [Mock() for _ in routes.PUBLISHERS]
+        github.request.side_effect = [b'<script src="publish.js">',
+            b"const SPEED_LINES=[{url:'https://zdgtu.qgfhbtzekrm.cc'}, {url:'https://hcfg.kovhqpvfbfi.cc'}];"
+            b"const OTHER=[{url:'https://extra.qgfhbtzekrm.cc'}]"]
+        gitlab.request.return_value = (b"[01](https://zdgtu.qgfhbtzekrm.cc/) [02](https://joc1.qgfhbtzekrm.cc/) "
+                                       b"[03](https://invalid.cc/path) [04](https://bad.unknown.cc/)")
+        pages.request.side_effect = TimeoutError()
+        backup.request.side_effect = [b'<script src="publish.js">', b"subdomains=['thu'];urls=['qgfhbtzekrm.cc/']"]
+        self.routes.http = dict(zip(routes.PUBLISHERS, [github, gitlab, pages, backup])).__getitem__
+        self.assertEqual(self.routes.discover(), routes.SEEDS + ["https://zdgtu.qgfhbtzekrm.cc",
+            "https://hcfg.kovhqpvfbfi.cc", "https://joc1.qgfhbtzekrm.cc", "https://thu.qgfhbtzekrm.cc"])
+        self.assertEqual(gitlab.request.call_args.args, ("GET", routes.GITLAB_README))
+
+    def test_rotated_root_requires_two_independent_publishers(self):
+        urls = ["https://aa.rotated.cc", "https://bb.rotated.cc"]
+        pages = {publisher: urls for publisher in routes.PUBLISHERS[2:]}
+        self.assertEqual(routes.verified_sites(pages), routes.SEEDS)
+        pages[routes.GITHUB] = [urls[0], "https://xx.unconfirmed.cc", "https://aa.rotated.cc.invalid"]
+        self.assertEqual(routes.verified_sites(pages), routes.SEEDS + urls)
+        self.assertFalse(routes.trusted(urls[0]))
+
+    def test_all_publishers_unavailable_keeps_last_good_routes(self):
+        cached = "https://thu.qgfhbtzekrm.cc"
+        self.routes.sites.append(cached)
+        self.routes.remember(cached)
+        self.routes.http = Mock(side_effect=routes.HGCoreError("offline"))
+        self.routes.measure = {cached: 50}.get
+        self.routes.run("refresh")
+        self.assertIn("沿用缓存", self.routes.warning)
+        self.assertEqual(self.routes.http.call_count, len(routes.PUBLISHERS) + 1)
+        self.state.use_site.assert_called_once_with(cached, "")
 
     def test_reconnect_does_not_trigger_a_full_benchmark(self):
         self.routes.measure = Mock()

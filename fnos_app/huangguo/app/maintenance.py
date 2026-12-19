@@ -34,7 +34,7 @@ def maintain(state, cache, stop, log):
             state.media.cleanup()
             state.playback.cleanup()
             if tick % 60 == 0:
-                prune(cache, r"[0-9a-f]{64}\.(jpg|jpeg|png|gif|webp)", 30, 256 << 20)
+                prune(cache, r"[0-9a-f]{64}\.(jpg|jpeg|png|gif|webp|bmp)", 30, 256 << 20)
                 jobs = state.jobs
                 with jobs.lock:
                     keep = {job.log_path.name for job in jobs.jobs.values()}

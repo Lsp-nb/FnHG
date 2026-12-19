@@ -186,14 +186,18 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
       };
       if (inline) {
         try {
-          await video.open(url);
+          await video.open(url, result.kind === "hls");
         } catch (error) {
           if (request !== generation) return;
-          if (result.kind === "hls" && !retry && result.line === "hevc") {
-            line.value = "main";
-            return play(ep,true,paused);
+          if (result.kind === "hls" && !retry) {
+            if ([403, 410].includes(error?.status)) return play(ep, true, paused);
+            if (!post && result.line === "hevc") {
+              line.value = "main";
+              return play(ep, true, paused);
+            }
           }
-          throw error;
+          if (error instanceof InlinePlaybackError) throw error;
+          throw Error("视频加载失败，请点按重试");
         }
         if (request !== generation) return;
         start();
@@ -215,7 +219,9 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
     } catch (err) {
       if (request === generation) {
         stop();
-        notice(err.message.slice(0,100), true);
+        const message = String(err?.message || "");
+        notice(!message || /https?:\/\/|\/api\/(hls|media)\//i.test(message)
+          ? "视频加载失败，请点按重试" : message.slice(0,100), true);
       }
     }
   }

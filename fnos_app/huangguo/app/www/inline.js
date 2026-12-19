@@ -1,8 +1,26 @@
 "use strict";
 
+class InlinePlaybackError extends Error {}
+
 // In the iPhone app the host may force every <video>.play() into AVKit.
 // Keep decoding and presentation separate from the native player.
 class InlineMovie extends EventTarget {
+  // UrlSource retries rejected fetches, but a gateway HTTP error resolves normally.
+  // Leave 416 to the reader, which uses it to detect the end of a range.
+  static async fetchHls(url, options) {
+    const response = await fetch(url, options);
+    if (response.ok || response.status === 416) return response;
+    response.body?.cancel().catch(() => {});
+    const status = response.status;
+    const message = status === 503 ? "播放连接繁忙" :
+      status === 401 || status === 403 || status === 410 ? "播放授权已失效" : "视频分片加载失败";
+    throw Object.assign(new InlinePlaybackError(message + "（HTTP " + status + "），请点按重试"), {status});
+  }
+  static retryDelay(attempt, error) {
+    if (error?.name === "AbortError") return null;
+    if (error?.status && ![408, 500, 502, 503, 504].includes(error.status)) return null;
+    return attempt === 1 ? .4 : attempt === 2 ? 1 : null;
+  }
   static enabled() {
     return /iPhone|iPod/.test(navigator.userAgent);
   }
@@ -95,7 +113,7 @@ class InlineMovie extends EventTarget {
     this.ended = false;
     this.canvas.width = this.canvas.height = 1;
   }
-  async open(path) {
+  async open(path, hls = false) {
     const id = this.serial;
     const B = await import("./mediabunny.min.mjs?v=1.66.8");
     if (id !== this.serial) return;
@@ -103,24 +121,25 @@ class InlineMovie extends EventTarget {
     const input = this.input = new B.Input({
       source:new B.UrlSource(url, {
         maxCacheSize:16*1024*1024, parallelism:1,
-        getRetryDelay: n => n < 2 ? .4 : null,
+        fetchFn: hls ? InlineMovie.fetchHls : undefined,
+        getRetryDelay: hls ? InlineMovie.retryDelay : n => n < 2 ? .4 : null,
         requestInit:{mode:"same-origin",credentials:"same-origin",redirect:"error"}
       }),
       formats:B.ALL_FORMATS
     });
     const v = await input.getPrimaryVideoTrack();
     const a = await input.getPrimaryAudioTrack();
-    if (!v || !(await v.canDecode())) throw Error("设备无法解码该视频，请切换主线");
+    if (!v || !(await v.canDecode())) throw new InlinePlaybackError("设备无法解码该视频，请切换主线");
     let sound = null;
     if (a) {
       if (window.AudioDecoder && await a.canDecode()) sound = new B.AudioBufferSink(a);
       else if (await a.getCodec() === "aac") sound = new AacReader(B, a, this.ctx);
-      else throw Error("设备不支持当前音轨解码");
+      else throw new InlinePlaybackError("设备不支持当前音轨解码");
     }
     const start = await input.getFirstTimestamp();
     const end = await input.getDurationFromMetadata() ?? await input.computeDuration();
     if (id !== this.serial) return;
-    if (!(end > start) || !Number.isFinite(end)) throw Error("无法读取剧集时长");
+    if (!(end > start) || !Number.isFinite(end)) throw new InlinePlaybackError("无法读取剧集时长");
     this.start = start;
     this.duration = end - start;
     this.picture = new B.CanvasSink(v, {poolSize:8});

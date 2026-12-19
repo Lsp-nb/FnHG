@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from hg_common import DEFAULT_BASE, HGCoreError
@@ -10,28 +11,56 @@ from hg_download import _atomic_write
 from hg_site import HttpClient
 from playback import Playlist, trusted_hosts
 
-PUBLISH = "https://huangguoai.pages.dev"
-ROOTS = {"gcnvuvpqf.cc", "ebjztzjm.cc"}
+GITHUB = "https://huangguotv.github.io"
+GITLAB = "https://gitlab.com"
+GITLAB_README = "/huangguotv/huangguotv/-/raw/main/README.md"
+PUBLISHERS = (GITHUB, GITLAB, "https://huangguo88.pages.dev", "https://huang-guo.pages.dev")
+BACKUP = "https://huangguoai.pages.dev"
+ROOTS = {"qgfhbtzekrm.cc", "kovhqpvfbfi.cc", "gcnvuvpqf.cc", "ebjztzjm.cc"}
 CLOUD = ("https://d2f1636icqru0f.cloudfront.net", "https://d2prlw64zv3q3a.cloudfront.net")
 SEEDS = [DEFAULT_BASE, *CLOUD]
+MAX_SITES = 19
+MIRROR = re.compile(r"https://[a-z0-9]{2,12}\.([a-z0-9]{1,63}\.cc)")
 
 
-def trusted(url):
+def trusted(url, roots=ROOTS):
     return isinstance(url, str) and (url in SEEDS or (
-        re.fullmatch(r"https://[a-z0-9]{2,12}\.[a-z0-9]+\.cc", url)
-        and url.split(".", 1)[1] in ROOTS))
+        MIRROR.fullmatch(url) and url.split(".", 1)[1] in roots))
 
 
-def mirrors(script):
+def published_urls(script, publisher):
+    if publisher == GITLAB:
+        return re.findall(r"\]\((https://[a-z0-9.]+)/?\)", script)
+    if publisher == GITHUB:
+        lines = re.search(r"\bSPEED_LINES\s*=\s*\[([^\]]+)\]", script)
+        return re.findall(r"""\burl\s*:\s*['"](https://[a-z0-9.]+)/?['"]""", lines[1]) if lines else []
+
     def array(name):
         match = re.search(r"\b" + name + r"\s*=\s*\[([^\]]+)\]", script)
         return re.findall(r"""['"]([a-z0-9.]+)/?['"]""", match[1]) if match else []
     names = [n for n in array("subdomains") if re.fullmatch("[a-z0-9]{2,12}", n)]
-    roots = [r for r in array("urls") if r in ROOTS]
-    if not names or not roots:
-        raise HGCoreError("发布页未返回已核验的镜像域名")
-    return list(dict.fromkeys(SEEDS + ["https://" + n + "." + roots[i % len(roots)]
-                                     for i, n in enumerate(names[:16])]))
+    roots = [r for r in array("urls") if re.fullmatch(r"[a-z0-9]{1,63}\.cc", r)]
+    if not roots:
+        return []
+    return ["https://" + n + "." + roots[i % len(roots)]
+            for i, n in enumerate(names[:MAX_SITES - len(SEEDS)])]
+
+
+def verified_sites(pages):
+    # The pages.dev copies are one source. Require independent confirmation
+    # before using a new root, and never trust unknown roots from disk alone.
+    groups = {}
+    for publisher, urls in pages.items():
+        group = publisher if publisher in (GITHUB, GITLAB) else "pages.dev"
+        roots = groups.setdefault(group, set())
+        for url in urls:
+            match = MIRROR.fullmatch(url)
+            if match:
+                roots.add(match[1])
+    votes = Counter(root for group in groups.values() for root in group)
+    verified = ROOTS | {root for root, count in votes.items() if count >= 2}
+    urls = [url for page in pages.values() for url in page if trusted(url, verified)]
+    return list(dict.fromkeys(SEEDS + urls))[:MAX_SITES]
 
 
 class Routes:
@@ -47,7 +76,7 @@ class Routes:
         self.results = {}
         try:
             cache = json.loads(path.read_text("utf-8"))
-            self.sites = list(dict.fromkeys(SEEDS + [u for u in cache["sites"] if trusted(u)]))[:19]
+            self.sites = list(dict.fromkeys(SEEDS + [u for u in cache["sites"] if trusted(u)]))[:MAX_SITES]
             self.last = cache.get("last") if cache.get("last") in self.sites else ""
         except (ValueError, OSError, KeyError, TypeError, AttributeError):
             self.sites, self.last = SEEDS[:], ""
@@ -92,13 +121,34 @@ class Routes:
     def http(self, base):
         return HttpClient(base, proxies=self.state.settings.proxy_urls(), retries=0, timeout=5)
 
-    def discover(self):
-        http = self.http(PUBLISH)
-        page = http.request("GET", "/").decode("utf8", "ignore")
-        src = re.search(r"""src=["']/?(publish\.js(?:\?[\w.-]+)?)["']""", page)
+    def discover_from(self, publisher):
+        http = self.http(publisher)
+        if publisher == GITLAB:
+            readme = http.request("GET", GITLAB_README, max_bytes=512 << 10)
+            return published_urls(readme.decode("utf8", "ignore"), publisher)
+        page = http.request("GET", "/", max_bytes=512 << 10).decode("utf8", "ignore")
+        src = re.search(r"""\bsrc\s*=\s*["']/?(publish\.js(?:\?[\w.=&-]+)?)["']""", page)
         if not src:
             raise HGCoreError("发布页格式已变化")
-        return mirrors(http.request("GET", "/" + src[1]).decode("utf8", "ignore"))
+        script = http.request("GET", "/" + src[1], max_bytes=512 << 10)
+        return published_urls(script.decode("utf8", "ignore"), publisher)
+
+    def discover(self):
+        def read(publisher):
+            try:
+                return self.discover_from(publisher)
+            except (HGCoreError, OSError):
+                return []
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pages = dict(zip(PUBLISHERS, pool.map(read, PUBLISHERS)))
+        sites = verified_sites(pages)
+        if sites == SEEDS:
+            pages[BACKUP] = read(BACKUP)
+            sites = verified_sites(pages)
+        if sites == SEEDS:
+            raise HGCoreError("发布页未返回已核验的镜像域名")
+        return sites
 
     def measure(self, url):
         try:
@@ -153,6 +203,8 @@ class Routes:
                     found = self.discover()
                     with self.lock:
                         self.sites = found
+                        if self.last not in found:
+                            self.last = ""
                         self.save()
                 except Exception:
                     self.warning = "发布页更新失败，已沿用缓存或内置线路"

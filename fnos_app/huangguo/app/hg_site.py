@@ -4,6 +4,7 @@ import html as html_lib
 from html.parser import HTMLParser
 import http.client
 import json
+import queue
 import re
 import socket
 import ssl
@@ -155,6 +156,49 @@ class ApiRejected(HGCoreError):
     """The server responded, but rejected this particular request."""
 
 
+IMAGE_HOST = "pic.hfdqcn.cn"
+IMAGE_TIMEOUT = 6
+
+
+class ImageConnections:
+    """Reuse successful TLS connections to the catalogue CDN across request threads."""
+    def __init__(self):
+        self.slots = threading.BoundedSemaphore(4)
+        self.idle = queue.LifoQueue()
+
+    def fetch(self, parts, base):
+        if not self.slots.acquire(timeout=IMAGE_TIMEOUT):
+            raise HGCoreError("图片请求繁忙")
+        conn = None
+        try:
+            try:
+                conn, used = self.idle.get_nowait()
+                if time.monotonic() - used > 20:
+                    conn.close()
+                    conn = None
+            except queue.Empty:
+                pass
+            if conn is None:
+                conn = http.client.HTTPSConnection(IMAGE_HOST, timeout=IMAGE_TIMEOUT)
+            target = parts.path + ("?" + parts.query if parts.query else "")
+            conn.request("GET", target, headers={**HEADERS, "Referer": base + "/", "Accept": "*/*"})
+            response = conn.getresponse()
+            if response.status != 200:
+                response.close()
+                if 300 <= response.status < 400:
+                    return None  # Let the normal opener follow redirects.
+                raise HGCoreError("图片服务返回 HTTP %d" % response.status)
+            data = response.read()
+            if not response.will_close:
+                self.idle.put((conn, time.monotonic()))
+                conn = None
+            return data
+        finally:
+            self.slots.release()
+            if conn is not None:
+                conn.close()
+
+
 class HttpClient:
     def __init__(self, base, proxies=None, proxy="", timeout=TIMEOUT, retries=MAX_RETRY, log=None):
         self.base = (base or DEFAULT_BASE).rstrip("/")
@@ -164,6 +208,7 @@ class HttpClient:
         self.proxies = self._normalize_proxies(proxies, proxy)
         self.proxy = self.proxies[0] if self.proxies else ""
         self._direct = self._make_opener(None)
+        self._images = ImageConnections()
         self._proxy_openers = []
         for index, p in enumerate(self.proxies, 1):
             try:
@@ -307,6 +352,31 @@ class HttpClient:
     def get_bytes(self, url, prefer_direct=True, timeout=20):
         return self.request("GET", url, headers={"Accept": "*/*"},
                             timeout=timeout, prefer_direct=prefer_direct, retries=1)
+
+    def get_image(self, url):
+        parts = urllib.parse.urlsplit(url)
+        pooled = parts.scheme == "https" and parts.netloc == IMAGE_HOST and parts.path.startswith("/")
+        if pooled:
+            # Retry quick resets on a fresh or already working connection. A slow
+            # timeout should yield to another route rather than occupy a slot twice.
+            for attempt in range(3):
+                try:
+                    data = self._images.fetch(parts, self.base)
+                    if data is not None:
+                        return data
+                    break
+                except HGCoreError:
+                    if self._proxy_openers:
+                        break
+                    raise
+                except (OSError, http.client.HTTPException) as exc:
+                    if self._proxy_openers:
+                        break
+                    if attempt == 2 or isinstance(exc, (TimeoutError, ssl.SSLCertVerificationError)):
+                        raise HGCoreError("图片连接失败") from exc
+                    time.sleep(0.15 * (attempt + 1))
+        return self.request("GET", url, headers={"Accept": "*/*"}, timeout=IMAGE_TIMEOUT,
+                            prefer_direct=not pooled, retries=0)
 
 
 # ==================== 解析工具 ====================
@@ -998,8 +1068,8 @@ class SiteClient:
             "tags": [], "author": "", "created_at": "", "type": "image",
         }
 
-    def image_bytes(self, url):
-        raw = self._http.get_bytes(url, prefer_direct=True)
+    def image_bytes(self, url, *, preview=False):
+        raw = self._http.get_image(url) if preview else self._http.get_bytes(url, prefer_direct=True)
         if not raw:
             raise HGCoreError("图片下载失败")
         data, ext = decode_image(raw)

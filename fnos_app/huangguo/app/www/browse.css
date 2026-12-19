@@ -144,6 +144,7 @@ body:has(#modal:not(.hidden)) {overflow:hidden}
 #stage.portrait {aspect-ratio:auto;height:clamp(285px,52dvh,580px)}
 #stage:fullscreen {width:100%;height:100%;border-radius:0}
 #stage #play-hint {padding:10px 16px 60px;font-size:13px;pointer-events:none}
+#stage.paused #play-message:not(:empty) {position:absolute;bottom:calc(50% + 34px);max-width:calc(100% - 32px)}
 #stage #play-message:empty {display:none}
 #stage #play-message:not(:empty) {border-radius:10px;padding:6px 10px;background:#101014bc}
 #stage button {padding:0;min-height:0;border:0;box-shadow:none;display:grid;place-items:center;color:white;background:transparent;touch-action:manipulation;-webkit-tap-highlight-color:transparent}

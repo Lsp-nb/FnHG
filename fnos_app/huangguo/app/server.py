@@ -6,11 +6,13 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import secrets
 import signal
 import threading
 import time
 import traceback
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn
@@ -22,6 +24,7 @@ except ImportError:
     UnixStreamServer = None
 
 import hg_core as core
+from hg_site import IMAGE_HOST
 from personal import Personal, SECTIONS
 from jobs import JobManager
 from media import MediaService
@@ -36,7 +39,7 @@ GATEWAY_PREFIX = (os.environ.get("GATEWAY_PREFIX") or "/app/huangguo").rstrip("/
 SOCKET_PATH = os.environ.get("SOCKET_PATH") or ""
 PORT = int(os.environ.get("PORT") or 0)
 WWW_DIR = APP_DIR / "www"
-VERSION = "0.0.2"
+VERSION = "0.0.3"
 VERSION_LABEL = "正式版"
 # Operations open to a signed-in non-administrator. All NAS operations are
 # administrator-only even if the desktop entry is visible to all users.
@@ -61,6 +64,7 @@ CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
+    ".bmp": "image/bmp",
     ".webp": "image/webp",
     ".svg": "image/svg+xml",
     ".ico": "image/x-icon",
@@ -328,9 +332,13 @@ class AppHandler(BaseHTTPRequestHandler):
         # 前端资源全部禁用缓存，避免 fnOS 更新后仍加载旧 CSS/JS
         self.send_bytes(data, ctype, cache=False)
 
-    def image_cache_path(self, url):
+    _image_lock = threading.Lock()
+    _pending_images = {}
+
+    @staticmethod
+    def image_cache_path(url):
         h = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        for ext in ("jpg", "png", "webp", "gif", "jpeg"):
+        for ext in ("jpg", "png", "webp", "gif", "jpeg", "bmp"):
             path = CACHE_DIR / (h + "." + ext)
             if path.is_file():
                 return path
@@ -345,22 +353,55 @@ class AppHandler(BaseHTTPRequestHandler):
         host = (parsed.hostname or "").lower()
         if not any(host == s.lstrip(".") or host.endswith(s) for s in ALLOWED_IMAGE_SUFFIXES):
             raise core.HGCoreError("图片域名不在白名单")
-        cache_path = self.image_cache_path(url)
+        # Only the catalogue CDN's expiring signature is independent of content.
+        # Keep the original signed URL for network requests and legacy cache hits.
+        key = url
+        if (parsed.scheme == "https" and parsed.netloc == IMAGE_HOST
+                and parsed.path.startswith("/upload_01/") and not parsed.params
+                and re.fullmatch(r"auth_key=[0-9]{10}-[0-9]+-[0-9]+-[a-fA-F0-9]{32}", parsed.query)):
+            key = parsed._replace(query="", fragment="").geturl()
+        with self._image_lock:
+            pending = self._pending_images.get(url)
+            owner = pending is None
+            if owner:
+                self._pending_images[url] = pending = Future()
+        if owner:
+            try:
+                pending.set_result(self.load_image(url, key))
+            except Exception as exc:
+                pending.set_exception(exc)
+            finally:
+                with self._image_lock:
+                    del self._pending_images[url]
+        data, ext = pending.result()
+        return self.send_bytes(data, CONTENT_TYPES["." + ext])
+
+    def load_image(self, url, key):
+        cache_path = self.image_cache_path(key)
+        source = cache_path
+        if source.suffix == ".bin" and key != url:
+            source = self.image_cache_path(url)
         try:
-            cached = cache_path.read_bytes()
+            cached = source.read_bytes()
         except OSError:
             cached = b""
-        if len(cached) > 100:
-            return self.send_bytes(cached, CONTENT_TYPES.get(cache_path.suffix, "application/octet-stream"))
-        client = self.state.get_client()
-        data, ext = client.image_bytes(url)
+        ext = core.image_ext(cached)
+        if ext == "jpg" and b"\xff\xd9" not in cached:
+            ext = ""
+        if ext and source == cache_path:
+            return cached, ext
+        if ext:
+            data = cached
+        else:
+            data, ext = self.state.get_client().image_bytes(url, preview=True)
+            if ext == "jpg" and b"\xff\xd9" not in data:
+                raise core.HGCoreError("图片数据不完整")
         out = CACHE_DIR / (cache_path.stem + "." + ext)
         try:
             core._atomic_write(out, data)
-        except Exception:
+        except OSError:
             pass
-        ctype = CONTENT_TYPES.get("." + ext, "application/octet-stream")
-        return self.send_bytes(data, ctype)
+        return data, ext
 
     # ---------- GET ----------
     def api_get(self, path, query):

@@ -31,21 +31,38 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(entry["gatewaySocket"], "app.sock")
 
     @unittest.skipUnless(bash and Path(bash).exists(), "Requires Bash")
-    def test_install_choice_never_overwrites_download_path(self):
+    def test_storage_prompt_only_for_new_install(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             scripts = shutil.copytree(ROOT / "cmd", directory / "cmd")
-            config = directory / "config.json"
-            config.write_text('{"output_dir":"/existing"}', encoding="utf8")
-            for mode, guided in [(None, True), ("default", False), ("", True), ("choose", True), ("default", False)]:
+            marker = directory / ".choose-download-dir"
+
+            def invoke(script, mode=None):
                 env = os.environ.copy()
                 env.pop("wizard_storage_mode", None)
                 if mode is not None:
                     env["wizard_storage_mode"] = mode
                 subprocess.run([bash, "-c", 'export TRIM_PKGVAR="$PWD"; bash "$1"', "test",
-                                (scripts / "install_callback").as_posix()], cwd=tmp, check=True,
+                                (scripts / script).as_posix()], cwd=tmp, check=True,
                                env=env)
-                self.assertEqual((directory / ".choose-download-dir").is_dir(), guided)
+
+            for mode, guided in [(None, True), ("default", False), ("", True), ("choose", True)]:
+                invoke("install_callback", mode)
+                self.assertEqual(marker.is_dir(), guided)
+
+            # An upgrade can follow a first run where the user left the prompt open.
+            invoke("upgrade_callback")
+            self.assertFalse(marker.exists())
+            (directory / "browser.id").write_text("existing", encoding="utf8")
+            invoke("install_callback", "choose")
+            self.assertFalse(marker.exists())
+            (directory / "browser.id").unlink()
+            config = directory / "config.json"
+            config.write_text('{"output_dir":"/existing"}', encoding="utf8")
+            for script in ("install_callback", "upgrade_callback"):
+                marker.mkdir()
+                invoke(script)
+                self.assertFalse(marker.exists())
                 self.assertEqual(json.loads(config.read_text("utf8")), {"output_dir": "/existing"})
 
     def test_wizard(self):

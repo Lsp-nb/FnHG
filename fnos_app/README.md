@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [目录](#目录) · [构建与安装](#构建与安装) · [离线回归测试](#离线回归测试) · [第三方组件](#第三方组件)
 
-当前版本为 **0.0.2 正式版**。应用 ID 为 `huangguo`，统一网关入口为 `/app/huangguo`。后端使用 Python 标准库，前端使用原生 JavaScript 和 ArtPlayer。运行环境为 fnOS 1.1.3100 或更高版本和飞牛的 `python312`。
+当前版本为 **0.0.3 正式版**。应用 ID 为 `huangguo`，统一网关入口为 `/app/huangguo`。后端使用 Python 标准库，前端使用原生 JavaScript 和 ArtPlayer。运行环境为 fnOS 1.1.3100 或更高版本和飞牛的 `python312`。
 
 ## 我的记录
 
@@ -83,8 +83,8 @@ python -B fnos_app/build.py --nosign
 
 | 构建选项 | FPK 清单中的 `platform` | 输出示例 |
 | --- | --- | --- |
-| `--platform x86` | `x86` | `huangguo-0.0.2-x86_64.fpk` |
-| `--platform arm` | `arm` | `huangguo-0.0.2-arm64.fpk` |
+| `--platform x86` | `x86` | `huangguo-0.0.3-x86_64.fpk` |
+| `--platform arm` | `arm` | `huangguo-0.0.3-arm64.fpk` |
 | `--platform both`（默认） | 分别写入上面两个值 | 两个安装包和两个校验文件 |
 
 [飞牛应用清单](https://developer.fnnas.com/docs/core-concepts/manifest)中的平台字段决定安装目标。应用使用 Python 和浏览器脚本，Python 运行时与 FFmpeg 由目标 NAS 提供。构建脚本准备一次公共资源，在独立临时目录写入各自的平台信息，逐包核对版本、平台、脚本执行权限和文件内容。所有目标通过校验后才输出安装包。源清单保留 `platform=all`。构建机使用与自身架构匹配的 `fnpack`。
@@ -110,7 +110,7 @@ python -B fnos_app/build.py --nosign
 
 ## 配置
 
-管理员从 **我的 NAS → 设置** 调整下列选项。
+管理员从 **功能菜单 → 设置** 调整下列选项。
 
 - **站点地址** 默认为自动测速选线，也可以指定优先站点
 - **代理**：每行一个，按顺序尝试。支持 `http://`、`https://`、`socks5://`、`socks5h://`，例如：
@@ -180,7 +180,7 @@ python -B fnos_app/build.py --nosign
 2. 站点未连接时，检查代理设置；图片/m3u8 CDN 会自动尝试直连。
 3. 下载失败时，确认 ffmpeg 路径；查看任务“查看日志”里的 ffmpeg 输出。
 4. 遇到端口或网关问题时，确认 `app/ui/config` 的 `gatewayPrefix` 为 `/app/huangguo`，`gatewaySocket` 为 `app.sock`。
-5. 设置保存后界面没变化时，确认应用版本为 0.0.2 正式版并强制刷新页面。
+5. 设置保存后界面没变化时，确认应用版本为 0.0.3 正式版并强制刷新页面。
 6. 输出目录提示未授权时，请按[使用其他下载目录](#使用其他下载目录)刷新授权并检查读写权限。
 
 ## 离线回归测试
@@ -218,7 +218,9 @@ node --test fnos_app/tests/frontend.test.js fnos_app/tests/fn-access.test.js
 
 ## 站点线路与播放
 
-- 在设置中选择自动或优先站点后保存。启动时和每 6 小时从发布页更新镜像清单，最多并行检测 4 个榜单接口。刷新失败沿用缓存。测速选取响应最快的可用站点，手动指定的站点可用时优先。
+- 启动时和每 6 小时并行读取 [GitHub Pages](https://huangguotv.github.io/)、[GitLab 主页的 README](https://gitlab.com/huangguotv)、[Cloudflare Pages ①](https://huangguo88.pages.dev/) 和 [Cloudflare Pages ②](https://huang-guo.pages.dev/)。未找到可用镜像时再尝试 [备用发布页](https://huangguoai.pages.dev/)。只解析地址，不执行远程脚本。
+- 新的 .cc 镜像根域名须由两个独立来源共同确认，所有 pages.dev 页面合计为一个来源。刷新失败时沿用现有清单。重启时只从缓存恢复内置核验范围内的站点，其余域名需要重新确认。
+- 清单去重后最多保留 19 个站点。NAS 最多并行检测 4 个榜单接口，选择响应最快的可用站点，手动指定的站点可用时优先。设置中的“刷新线路”会重新获取清单，“全部测速”只检测现有线路。
 - “检测视频”会请求热榜首部剧集第一集的播放列表和首段数据。结果仅代表该样本可访问，具体编码能否解码取决于设备。
 - 点击播放后直接尝试在画面内起播，浏览器阻止自动播放时点画面继续。控件隐藏时轻点唤出控件，控件可见时点按暂停或继续，长按画面 0.4 秒临时切到 2 倍速，原速度达到 2 倍时切到 3 倍。松开或取消手势后恢复原倍速。沿画面方向拖动时同步预览进度条和时间，放开跳转。右下角按钮进入全屏。iPhone 连播默认关闭。iPhone 使用 Canvas、WebCodecs 和 Web Audio 页内播放，要求 HTTPS 安全环境及 VideoDecoder。无 AudioDecoder 时 AAC 音轨由 Web Audio 分批解码。设备缺少页内解码条件时仅允许手动全屏，不自动启动原生播放器。无系统全屏接口时全屏按钮铺满应用可用区域。倍速会影响音调。
 - 播放器默认页内显示。管理员可手动选本地 MP4，未下载时该项不可选。在线线路在获取该集的源信息后标记可用性。倍速 0.5× 至 3×，保存在当前浏览器。
@@ -227,6 +229,7 @@ node --test fnos_app/tests/frontend.test.js fnos_app/tests/fn-access.test.js
 
 - 管理员默认使用自动选线，先播放已下载的 MP4，再尝试在线主线和 HEVC。选集旁的线路菜单可指定在线主线或 HEVC，切回自动即可恢复本地优先。部分浏览器不支持 HEVC，解码失败时会尝试主线。
 - 在线点播在约 450 秒后的下一次分片请求时刷新地址。仅在重写后的分片列表一致时替换，避免串集。遇到 401、403、410 会尝试提前更新，重复刷新间隔至少 30 秒。
+- 视频分片可从不同的已核验 CDN 加载，跨域请求保留站点来源和浏览器标识，授权头仅发往原播放源。iPhone 页内播放器遇到分片请求超时或临时网关错误时最多补试两次。
 - 已加入 yd-lphu-hls.bustvg.cn。若站点换域名，管理员可以在应用 STATE_DIR 下的 media_hosts.txt 逐行填写已核实的完整 CDN 主机名，无需协议、路径和通配符。重新选集后生效。只添加可信站点，不应将此文件开放给普通用户修改。仍要求 HTTPS、有效证书和标准端口。
 
 ## 第三方组件

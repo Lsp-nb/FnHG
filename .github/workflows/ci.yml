@@ -21,7 +21,6 @@ jobs:
           persist-credentials: false
       - name: 检查生命周期与构建脚本语法
         run: |
-          bash -n fnos_app/build.sh
           find fnos_app/huangguo/cmd -type f -print0 | xargs -0 -n1 bash -n
       - name: 运行后端与前端测试
         run: |

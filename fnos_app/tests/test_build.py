@@ -77,6 +77,22 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [old])
             self.assertEqual(old.read_bytes(), b'existing build')
 
+    def test_same_version_player_edit_changes_only_its_asset_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = shutil.copytree(build.PACKAGE, Path(tmp) / 'huangguo')
+            web = src / 'app/www'
+            version = build.manifest_version((src / 'manifest').read_text('utf8'))
+            build.prepare_version(src)
+            original = (web / 'index.html').read_text('utf8')
+            before = build.asset_url(web, 'player.js', version)
+            self.assertIn(before, original)
+            with (web / 'player.js').open('ab') as player:
+                player.write(b'\n// change')
+            build.prepare_version(src)
+            after = build.asset_url(web, 'player.js', version)
+            self.assertNotEqual(before, after)
+            self.assertEqual(original.replace(before, after), (web / 'index.html').read_text('utf8'))
+
     def test_manifest_only_bump_updates_staged_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = shutil.copytree(build.PACKAGE, Path(tmp) / 'huangguo')

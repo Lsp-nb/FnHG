@@ -1,10 +1,11 @@
+import gzip
 import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "huangguo/app"))
 import hg_site
@@ -16,6 +17,42 @@ from jobs import Job
 with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, STATE_DIR=tmp, DOWNLOAD_DIR=tmp):
     import server
 sys.path.pop(0)
+
+
+class BrowseTests(unittest.TestCase):
+    def test_public_pages_reuse_direct_tls_and_retry_closed_socket(self):
+        client = hg_site.HttpClient('https://example.com', retries=0)
+        conn, resp = MagicMock(), MagicMock(status=200, will_close=False, length=0)
+        resp.headers = {'Content-Encoding':'gzip'}
+        resp.read.return_value = gzip.compress(b'page')
+        conn.getresponse.return_value.__enter__.return_value = resp
+        with patch.object(hg_site.http.client, 'HTTPSConnection', return_value=conn) as connect:
+            for path in ['/', '/original/']:
+                self.assertEqual(client.request('GET', path, page_timings=[], max_bytes=500), b'page')
+            connect.assert_called_once()
+            conn.getresponse.side_effect = ConnectionResetError()
+            with patch.object(client._direct, 'open') as retry:
+                retry.return_value.__enter__.return_value = resp
+                self.assertEqual(client.request('GET', '/', page_timings=[], max_bytes=500), b'page')
+                retry.assert_called_once()
+            conn.close.assert_called_once()
+
+    def test_page_proxy_order_safe_timings_and_gzip_limit(self):
+        client = hg_site.HttpClient('https://example.com', retries=0,
+                                    proxies=['http://p1.invalid', 'http://p2.invalid'])
+        timings = []
+        with patch.object(client._proxy_openers[0], 'open', side_effect=TimeoutError()), \
+                patch.object(client._proxy_openers[1], 'open') as opened, \
+                patch.object(client, '_direct_page') as direct:
+            resp = opened.return_value.__enter__.return_value
+            resp.headers = {'Content-Encoding':'gzip'}
+            resp.read.return_value = gzip.compress(b'page')
+            self.assertEqual(client.request('GET', '/search/video/abc/', page_timings=timings, max_bytes=128), b'page')
+            direct.assert_not_called()
+            self.assertRegex(' '.join(timings), r'^代理1 \d+ ms（失败） 代理2 \d+ ms$')
+            resp.read.return_value = gzip.compress(b'x' * 1024)
+            with self.assertRaises(hg_site.HGCoreError):
+                client._read_body(resp, 128, True)
 
 
 class ImageTests(unittest.TestCase):

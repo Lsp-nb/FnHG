@@ -52,6 +52,18 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(item['ep_count'], 12)
         self.assertEqual(item['episode_label'], '更新至第 12 集')
 
+    def test_cached_home_scoped_to_client_and_manual_refresh(self):
+        settings = Mock(data={"base": BASE})
+        settings.proxy_urls.return_value = []
+        client = SiteClient(settings)
+        client._http.request = Mock(side_effect=[card(1).encode(), card(2).encode()])
+        client.detect_base()
+        first = client.cached_home()
+        self.assertIs(client.cached_home(), first)
+        client._http.request.assert_called_once()
+        self.assertEqual(client.cached_home(refresh=True)['sections'][0]['items'][0]['id'], 2)
+        self.assertEqual(client._http.request.call_count, 2)
+
     def test_hidden_templates_and_unrelated_content_are_excluded(self):
         data = parse_home('<template>' + card(2) + '</template><section hidden>' + card(3)
                           + '</section><h2>专题</h2><a class="hg-topic-card" href="/topics/sky/">'
@@ -86,7 +98,9 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(self.client.base, BASE)
         official.request.side_effect = HGCoreError('offline')
         self.assertEqual(self.client.home()['site'], BASE)
+        attempts = official.request.call_count
         self.assertEqual(self.client.catalog_page('newest')[0][0]['id'], 3)
+        self.assertEqual(official.request.call_count, attempts)
         self.client.settings.data['base'] = BASE
         official.reset_mock()
         self.assertEqual(self.client.home()['site'], BASE)

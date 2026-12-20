@@ -10,6 +10,7 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const storagePrefix = globalThis.hgStoragePrefix || "";
   const THEME_KEY = storagePrefix + "hg-theme";
+  const HOME_CACHE_KEY = storagePrefix + "hg.home.cache";
 
   function applyTheme(theme) {
     const next = theme === "dark" ? "dark" : "light";
@@ -1031,6 +1032,7 @@
       const fields = [
         ["当前站点", st.site || "未连接"],
         ["网络代理", st.proxy_count ? "已配置 " + st.proxy_count + " 条" : "直连"],
+        ["最近浏览请求", st.last_browse || "暂无站点请求记录"],
         ["共享目录", st.download_dir || "未设置"],
         ["可访问目录", (st.allowed_roots || []).join("\n") || "无"],
         ["输出目录", st.output_dir || "未设置"],
@@ -1053,16 +1055,33 @@
     }
   }
 
+  // Only public lists, in this tab. Keep the complete query including page and sort.
+  const listCache = new Map();
   async function loadList(box, path, render) {
     const request = ++state.listRequest;
-    renderLoading(box);
+    const cacheable = /^\/(search|catalog|topics?)(\?|$)/.test(path) && !path.includes("&view=random");
+    const entry = !refreshing && listCache.get(path);
+    const hit = entry && Date.now() - entry.at < 120000;
+    if (!hit) renderLoading(box);
     try {
-      const data = await api(path);
+      // Returning from a topic still checks the index for additions/removals.
+      const recheck = hit && path.startsWith("/topics");
+      if (recheck) render(entry.data);
+      const data = hit && !recheck ? entry.data : await api(path);
       if (request !== state.listRequest) return;
       const result = await render(data);
-      if (request === state.listRequest) return result ?? true;
+      if (request !== state.listRequest) return;
+      if (cacheable && (!hit || recheck)) {
+        listCache.delete(path);
+        listCache.set(path, {at:Date.now(), data});
+        if (listCache.size > 32) listCache.delete(listCache.keys().next().value);
+      }
+      return result ?? true;
     } catch (e) {
-      if (request === state.listRequest) { renderEmpty(box, e.message); return false; }
+      if (request !== state.listRequest) return;
+      listCache.delete(path);
+      renderEmpty(box, e.message);
+      return false;
     }
   }
 
@@ -1084,7 +1103,8 @@
   async function homeRequest(path) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 25000);
-    try { return await api(path, {signal:controller.signal}); }
+    const headers = refreshing ? {"Cache-Control":"no-cache"} : {};
+    try { return await api(path, {signal:controller.signal, headers}); }
     finally { clearTimeout(timeout); }
   }
 
@@ -1093,17 +1113,41 @@
     const current = () => request === state.listRequest && state.tab === "search" && state.browseMode === "home";
     const delays = [750, 10250];
     failedHome = 0;
-    renderLoading(box);
+    let cachedShown = false;
+    const cached = readHomeCache();
+    if (cached) {
+      try {
+        await homeFeed(cached, {skipExtras:true});
+        cachedShown = true;
+      } catch { clearHomeCache(); }
+      if (!current()) return;
+    }
+    if (!cachedShown) renderLoading(box);
     for (let attempt = 0; current(); attempt++) {
       try {
         const feed = await homeRequest("/home");
         if (!current()) return;
-        return await homeFeed(feed);
+        if (cachedShown && feed.source === "site" && JSON.stringify(cached) === JSON.stringify(feed)) {
+          writeHomeCache(feed);
+          return true;
+        }
+        const result = await homeFeed(feed);
+        if (current()) writeHomeCache(feed);
+        return result;
       } catch (e) {
         if (!current()) return;
+        const denied = e.status === 401 || e.status === 403;
+        if (denied) {
+          clearHomeCache();
+          listCache.clear();
+          delete box.dataset.loaded;
+        }
+        if (cachedShown && !denied) {
+          failedHome = request;
+          return false;
+        }
         clearHome();
         box.hidden = false;
-        const denied = e.status === 401 || e.status === 403;
         if (!denied && attempt < delays.length) {
           box.innerHTML = '<div class="loading" role="status">正在连接站点，稍后自动重试…</div>';
           await new Promise(resolve => setTimeout(resolve, delays[attempt]));
@@ -1172,10 +1216,12 @@
     return section;
   }
 
-  async function homeFeed(feed) {
+  async function homeFeed(feed, {skipExtras = false} = {}) {
     const request = state.listRequest;
     const first = Array.isArray(feed?.sections) && feed.sections.find(s => s?.kind === "video" && s.items?.length);
     if (!first) throw Error("首页没有可显示的视频");
+    $("#home-sections").innerHTML = "";
+    $("#hot-tags").innerHTML = "";
     const catalog = feed.source === "catalog";
     const box = $("#search-results");
     box.innerHTML = "";
@@ -1203,7 +1249,7 @@
       };
       tags.appendChild(button);
     }
-    if (!catalog) {
+    if (!catalog || skipExtras) {
       for (const section of feed.sections) homeShelf(section);
       box.dataset.loaded = "1";
       return true;
@@ -1233,6 +1279,24 @@
     if (request !== state.listRequest) return;
     box.dataset.loaded = "1";
     return results.some(r => r.status === "rejected") ? "partial" : true;
+  }
+
+  function readHomeCache() {
+    try {
+      const cached = JSON.parse(localStorage.getItem(HOME_CACHE_KEY) || "null");
+      if (!cached?.feed || !Number.isFinite(cached.at) || Date.now() - cached.at > 24 * 60 * 60 * 1000) return null;
+      return cached.feed;
+    } catch { return null; }
+  }
+
+  function writeHomeCache(feed) {
+    try {
+      localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({at:Date.now(), feed}));
+    } catch {}
+  }
+
+  function clearHomeCache() {
+    try { localStorage.removeItem(HOME_CACHE_KEY); } catch {}
   }
 
   function switchBrowse(mode) {
@@ -1771,6 +1835,14 @@
                 </div>
               </div>
               <span id="gesture-note" hidden></span>
+              <span id="boost-hint" role="status">
+                <svg viewBox="0 0 20 12" fill="currentColor" aria-hidden="true">
+                  <defs><path id="boost-triangle" d="M1 2.1Q1 .2 2.6 1.2L9 5.1Q10.4 6 9 6.9L2.6 10.8Q1 11.8 1 9.9Z"/></defs>
+                  <use href="#boost-triangle"/>
+                  <use href="#boost-triangle" x="10"/>
+                </svg>
+                <span id="boost-rate"></span>
+              </span>
               <div id="film-heading"><b>${esc(m.title || "视频")}</b><span id="wide-ep"></span></div>
               <button id="art-lock" type="button" aria-label="锁定控件" aria-pressed="false">
                 <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M12 14v3M8 10V7a4 4 0 0 1 8 0" /><path class="latch" d="M16 7v3"/></svg>
@@ -2183,6 +2255,8 @@
     state.savingSettings = true;
     try {
       const data = await api("/settings", { method: "POST", body });
+      listCache.clear();
+      clearHomeCache();
       const warnings = (data && data.warnings) || [];
       if (warnings.length) {
         toast(warnings.join("；"), true);
@@ -2302,9 +2376,9 @@
   applyTheme(document.documentElement.getAttribute("data-theme") || "light");
   const personalPage = bindPersonal();
   bind();
+  browse(false);
   loadResumes();
   $("#disk-btn").addEventListener("click", () => browse(state.browseMode !== "disk"));
   loadStatus();
-  browse(false);
   startTimers();
 })();

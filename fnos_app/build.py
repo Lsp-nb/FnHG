@@ -73,6 +73,12 @@ def manifest_version(text):
     return versions[0].strip()
 
 
+def asset_url(web, name, version):
+    # Same-version local builds must invalidate immutable browser caches too.
+    digest = hashlib.sha256((web / name).read_bytes()).hexdigest()[:16]
+    return f"{name}?v={version}&rev={digest}"
+
+
 def prepare_version(src):
     """Stamp the staging copy only. Keep upstream asset versions unchanged."""
     manifest = src / "manifest"
@@ -84,10 +90,14 @@ def prepare_version(src):
     if count != 1:
         raise ValueError("Expected one server version")
     server.write_text(code, encoding="utf8", newline="\n")
+
+    def stamp(match):
+        if match[1] in ("artplayer.min.js", "hls.min.js"):
+            return match[0]
+        return asset_url(app / "www", match[1], version)
+
     for page in (app / "www/index.html", app / "www/fn-callback.html"):
-        html = re.sub(r'([\w.-]+\?v=)[0-9.]+(?=")',
-                      lambda m: m[0] if m[1].startswith(('artplayer.min.js?', 'hls.min.js?'))
-                      else m[1] + version, page.read_text("utf8"))
+        html = re.sub(r'([\w.-]+)\?v=[0-9.]+(?:&rev=[a-f0-9]+)?(?=")', stamp, page.read_text("utf8"))
         page.write_text(html, encoding="utf8", newline="\n")
     # Do not attribute notes from the last release to a new version.
     if not manifest_fields(raw).get("changelog", "").startswith(version + " "):
@@ -106,14 +116,14 @@ def check_source(src):
             or not fields.get("changelog", "").startswith(version + " ")):
         raise ValueError("Manifest, changelog and service versions must agree")
     for name in ("fruit.svg", "style.css", "browse.css", "catalog.css", "state.js", "inline.js", "orientation.js", "art-bridge.js", "cinema.css", "player.js", "fn-access.js", "app.js"):
-        if f'"{name}?v={version}"' not in html or not (app/"www"/name).is_file():
+        if asset_url(app / "www", name, version) not in html:
             raise ValueError(f"Check asset version for {name}")
     if '"artplayer.min.js?v=5.4.0"' not in html or not all((app/"www"/f).is_file() for f in ("artplayer.min.js","artplayer.LICENSE")):
         raise ValueError("ArtPlayer runtime or license missing")
     if not (app / "fn_access.py").is_file() or not (app / "www/trim-app.mjs").is_file():
         raise ValueError("Missing fnOS permission integration")
     callback = (app / "www/fn-callback.html").read_text("utf8")
-    if f'"fn-callback.js?v={version}"' not in callback or not (app / "www/fn-callback.js").is_file():
+    if asset_url(app / "www", "fn-callback.js", version) not in callback:
         raise ValueError("Check fnOS folder authorization callback")
     for group in ("wizard", "config"):
         for path in (src/group).iterdir():

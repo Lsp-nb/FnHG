@@ -7,6 +7,24 @@
   --art-progress-color:#ffffff45;--art-loaded-color:#ffffff52;--art-transition-duration:.17s;
 }
 #stage .art-mask,#stage .art-loading,#stage .art-notice,#stage .art-poster {display:none}
+#boost-hint {display:none}
+#stage.boosting #boost-hint {
+  position:absolute;top:var(--head-y,8px);left:50%;transform:translateX(-50%);z-index:2;
+  display:flex;align-items:center;justify-content:center;gap:.53em;min-width:5.85em;height:2.35em;
+  border-radius:99px;background:rgba(0,0,0,.53);color:#fff;pointer-events:none;
+  font:600 16px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums
+}
+#boost-hint svg {width:1em;height:.6em}
+#stage.boosting #film-heading {visibility:hidden}
+:is(#wide-player #stage,#stage:fullscreen).boosting #boost-hint {font-size:18px}
+@keyframes boost-pulse {
+  0%,80%,100% {opacity:.08}
+  20%,56% {opacity:1}
+}
+@media (prefers-reduced-motion:no-preference) {
+  #stage.boosting #boost-hint use {animation:boost-pulse .95s ease-in-out infinite}
+  #stage.boosting #boost-hint use:first-of-type {animation-delay:-.34s}
+}
 #stage #play-start {z-index:47}
 #stage #play-hint {z-index:45;isolation:isolate}
 #stage #screen {object-fit:contain}

@@ -1,5 +1,7 @@
 from aes_pure import aes_cbc_decrypt
 from homepage import parse_catalog, parse_home
+import gzip
+import io
 import html as html_lib
 from html.parser import HTMLParser
 import http.client
@@ -222,6 +224,7 @@ class HttpClient:
         self.proxies = self._normalize_proxies(proxies, proxy)
         self.proxy = self.proxies[0] if self.proxies else ""
         self._direct = self._make_opener(None)
+        self._page_idle = queue.LifoQueue(3)
         self._images = ImageConnections()
         self._proxy_openers = []
         for index, p in enumerate(self.proxies, 1):
@@ -282,8 +285,64 @@ class HttpClient:
                 return p
         return ""
 
+    @staticmethod
+    def _read_body(resp, limit, page):
+        if limit is None:
+            return resp.read()
+        body = resp.read(limit + 1)
+        if len(body) > limit:
+            raise HGCoreError("页面内容过大")
+        if page and resp.headers.get("Content-Encoding", "").lower() == "gzip":
+            with gzip.GzipFile(fileobj=io.BytesIO(body)) as stream:
+                body = stream.read(limit + 1)
+            if len(body) > limit:
+                raise HGCoreError("页面内容过大")
+        return body
+
+    def _direct_page(self, req, timeout, limit):
+        # Only reuse direct, same-origin TLS connections for public page GETs.
+        # Let urllib handle redirects with its normal policy.
+        while True:
+            try:
+                conn, used = self._page_idle.get_nowait()
+            except queue.Empty:
+                conn = http.client.HTTPSConnection(req.host, timeout=timeout, context=_SSL_CONTEXT)
+                break
+            if conn.sock is not None and time.monotonic() - used < 25:
+                break
+            conn.close()
+        reused = conn.sock is not None
+        try:
+            if reused:
+                conn.timeout = timeout
+                conn.sock.settimeout(timeout)
+            conn.request("GET", req.selector, headers=dict(req.header_items()))
+            with conn.getresponse() as resp:
+                if 300 <= resp.status < 400:
+                    return None
+                if resp.status >= 400:
+                    raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, None)
+                data = self._read_body(resp, limit, True)
+                if resp.length:
+                    raise http.client.IncompleteRead(data, resp.length)
+                if not resp.will_close:
+                    try:
+                        self._page_idle.put_nowait((conn, time.monotonic()))
+                        conn = None
+                    except queue.Full:
+                        pass
+                return data
+        except (ConnectionError, http.client.HTTPException):
+            if not reused:
+                raise
+            return None  # Server closed an idle connection. Retry once via urllib.
+        finally:
+            if conn is not None:
+                conn.close()
+
     def request(self, method, path, params=None, json_body=None, headers=None,
-                timeout=None, prefer_direct=False, retries=None, max_bytes=None, allow_redirects=True):
+                timeout=None, prefer_direct=False, retries=None, max_bytes=None, allow_redirects=True,
+                page_timings=None):
         if path.startswith("http://") or path.startswith("https://"):
             url = path
         else:
@@ -299,6 +358,9 @@ class HttpClient:
             "Referer": self.base + "/",
         }
         hdrs.update(headers or {})
+        page = page_timings is not None and method == "GET" and max_bytes is not None and allow_redirects
+        if page:
+            hdrs["Accept-Encoding"] = "gzip"
         data = None
         if json_body is not None:
             data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
@@ -315,14 +377,18 @@ class HttpClient:
                 else:
                     route = "直连" if opener is self._no_redirect_direct else "代理%d" % (self._no_redirect_proxies.index(opener) + 1)
                 req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+                if page:
+                    start = time.monotonic()
+                    success = False
                 try:
-                    with opener.open(req, timeout=timeout or self.timeout) as resp:
-                        if max_bytes is None:
-                            return resp.read()
-                        body = resp.read(max_bytes + 1)
-                        if len(body) > max_bytes:
-                            raise HGCoreError("页面内容过大")
-                        return body
+                    body = None
+                    if page and opener is self._direct and req.type == "https" and req.host == urllib.parse.urlsplit(self.base).netloc:
+                        body = self._direct_page(req, timeout or self.timeout, max_bytes)
+                    if body is None:
+                        with opener.open(req, timeout=timeout or self.timeout) as resp:
+                            body = self._read_body(resp, max_bytes, page)
+                    success = True
+                    return body
                 except urllib.error.HTTPError as e:
                     routes[route] = "HTTP %s" % e.code
                     try:
@@ -348,6 +414,10 @@ class HttpClient:
                         routes[route] = "证书校验失败 (%s)" % getattr(reason, "verify_message", str(reason))
                     else:
                         routes[route] = type(reason).__name__
+                finally:
+                    if page:
+                        ms = round((time.monotonic() - start) * 1000)
+                        page_timings.append(f"{route} {ms} ms" + ("" if success else "（失败）"))
             if attempt < attempts - 1:
                 time.sleep(0.4 * (attempt + 1))
         if any(msg.startswith("证书校验失败") for msg in routes.values()):
@@ -641,6 +711,10 @@ class SiteClient:
         self.base = (settings.data.get("base") or DEFAULT_BASE).rstrip("/")
         self._http = self._new_http(self.base)
         self._default_http = None
+        self._home_probe = None
+        self._home_lock = threading.Lock()
+        self._home_cache = None
+        self.last_browse = ""
         self.detected = False
         self._detect_lock = threading.Lock()
         self.routes = None
@@ -677,13 +751,18 @@ class SiteClient:
                 candidates.append(self.base)
             for b in candidates[:4]:
                 try:
-                    h = self._new_http(b, retries=0)
-                    raw = h.request("GET", "/", retries=0, timeout=5)
+                    h = self._http if b == self.base else self._new_http(b)
+                    timings = []
+                    raw = h.request("GET", "/", retries=0, timeout=5, max_bytes=4 << 20, page_timings=timings)
                     text = raw.decode("utf-8", "ignore")
                     if "hg-drama-card" in text or "hg-card-grid" in text or "黄果" in text:
                         self.base = b
-                        self._http = self._new_http(b)
+                        self._http = h
                         self.detected = True
+                        # The probe already fetched the public home page. Keep
+                        # it briefly so the first browser request does not
+                        # download the same document a second time.
+                        self._home_probe = (b, raw, time.monotonic(), timings)
                         if self.routes:
                             self.routes.remember(b)
                         self.log("站点: %s" % b)
@@ -718,13 +797,53 @@ class SiteClient:
         if self.base != DEFAULT_BASE and not self.settings.data.get("base"):
             if getattr(self, "_default_http", None) is None:
                 self._default_http = self._new_http(DEFAULT_BASE, retries=0)
+            if time.monotonic() < getattr(self, "_official_retry", 0):
+                yield self.base, self._http
+                yield DEFAULT_BASE, self._default_http
+                return
             yield DEFAULT_BASE, self._default_http
         yield self.base, self._http
 
+    def _browse(self, base, client, path, timings, params=None):
+        try:
+            raw = client.request("GET", path, params=params, timeout=6 if path == "/" else 8,
+                                 retries=0, max_bytes=4 << 20, page_timings=timings)
+        except HGCoreError as exc:
+            if base == DEFAULT_BASE and not isinstance(exc, ApiRejected):
+                self._official_retry = time.monotonic() + 30
+            raise
+        finally:
+            self.last_browse = " → ".join(timings)
+        if base == DEFAULT_BASE:
+            self._official_retry = 0
+        return raw
+
+    def cached_home(self, refresh=False):
+        # Only the public feed is shared. Resume and library data stay separate.
+        with self._home_lock:
+            cached = self._home_cache
+            if not refresh and cached and cached[0] == self.base and time.monotonic() - cached[1] < 60:
+                return cached[2]
+            if refresh:
+                self._home_probe = None
+            feed = self.home()
+            if feed.get("source") == "site":
+                self._home_cache = (self.base, time.monotonic(), feed)
+            return feed
+
     def home(self):
+        timings = []
         for base, http in self._catalog_sources():
             try:
-                raw = http.request("GET", "/", timeout=6, retries=0, max_bytes=4 * 1024 * 1024)
+                probe = getattr(self, "_home_probe", None)
+                if probe and probe[0] == base and time.monotonic() - probe[2] < 15:
+                    raw = probe[1]
+                    self.last_browse = " → ".join(timings + probe[3]) + "（复用首页探测）"
+                    self._home_probe = None
+                else:
+                    if probe and time.monotonic() - probe[2] >= 15:
+                        self._home_probe = None
+                    raw = self._browse(base, http, "/", timings)
                 feed = parse_home(raw.decode("utf-8", "ignore"), base)
                 if any(s["kind"] == "video" for s in feed["sections"]):
                     feed["site"] = base
@@ -796,9 +915,10 @@ class SiteClient:
                 params["sort"] = view
         else:
             raise HGCoreError("未知栏目")
+        timings = []
         for base, http in self._catalog_sources():
             try:
-                raw = http.request("GET", path, params=params, timeout=8, retries=0, max_bytes=4 * 1024 * 1024)
+                raw = self._browse(base, http, path, timings, params)
                 html = raw.decode("utf-8", "ignore")
                 items, pg = parse_catalog(html, base, kind, panel)
                 if not items and 'class="hg-empty' not in html and 'class="hg-search-results' not in html:

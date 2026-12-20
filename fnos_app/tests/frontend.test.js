@@ -50,7 +50,7 @@ class Element {
   }
 }
 
-function app({mobile = false, FnAccess, pathname = "/hg/"} = {}) {
+function app({mobile = false, FnAccess, pathname = "/hg/", storage} = {}) {
   const document = new Element();
   document.documentElement = new Element();
   document.visibilityState = "visible";
@@ -76,7 +76,7 @@ function app({mobile = false, FnAccess, pathname = "/hg/"} = {}) {
   script.runInNewContext({
     FnAccess,
     matchMedia(query) { return {matches:mobile && query.includes("max-width")}; },
-    localStorage: { getItem: key => key === "hg.watch.42" ? JSON.stringify({ ep: 3, time: 15 }) : null },
+    localStorage: storage || { getItem: key => key === "hg.watch.42" ? JSON.stringify({ ep: 3, time: 15 }) : null },
     document, location: { pathname }, AbortController, confirm: () => true,
     setTimeout(fn, ms) { pending.set(fn, ms); return fn; },
     clearTimeout(fn) { pending.delete(fn); },
@@ -234,6 +234,19 @@ test("搜索忽略旧成功和失败响应，清空关键词使在途请求失�
   search("d"); search("");
   await take("/search?q=d&page=1")({ items: [] });
   assert.match(box.innerHTML, /输入关键词/);
+});
+
+test("相同搜索复用结果，手动刷新重新获取", async () => {
+  const { $, take, requests } = app();
+  $("search-input").value="test";
+  $("search-btn").fire();
+  await take("/search?q=test&page=1")({items:[{id:1,title:"之前"}]});
+  $("search-btn").fire();
+  assert.match($("search-results").children[0].innerHTML,/之前/);
+  assert.ok(!requests.some(r=>r.url.includes("/search?")));
+  $("refresh-status").fire();
+  await take("/search?q=test&page=1")({items:[{id:2,title:"更新"}]});
+  assert.match($("search-results").children[0].innerHTML,/更新/);
 });
 
 test("专题返回后忽略旧内容和提示", async () => {
@@ -487,6 +500,24 @@ test("失败图片重试次数有限，已移除的轮播图不再请求", async
   }
 });
 
+test("重开首页立即显示缓存，更新只替换一次，拒绝访问清空缓存", async () => {
+  const kv = new Map();
+  const storage = {getItem:k=>kv.get(k),setItem:(k,v)=>kv.set(k,v),removeItem:k=>kv.delete(k)};
+  await app({storage}).take("/home")(homeData([{id:1,title:"缓存"}],{tags:["旧"]}));
+  const { $,take } = app({storage});
+  assert.equal($("feature-title").textContent,"缓存");
+  await new Promise(setImmediate);
+  await take("/home")(homeData([{id:2,title:"最新"}],{tags:["新"]}));
+  assert.equal($("home-sections").children.length,1);
+  assert.equal($("hot-tags").children.length,1);
+  assert.equal($("feature-title").textContent,"最新");
+  $("refresh-status").fire();
+  await new Promise(setImmediate);
+  await take("/home")(null,"未授权",403);
+  assert.equal($("home-feed").hidden,true);
+  assert.equal(kv.has("hg.home.cache"),false);
+});
+
 test("首页保留站点顺序和续播集数，已下载使用单独的列表", async () => {
   const { $, take, requests } = app();
   await new Promise(setImmediate);
@@ -653,7 +684,9 @@ test("方向授权在退出后返回，不再恢复监听或改变播放器", as
 });
 
 // Isolate the transport from the browser-only ArtPlayer DOM in these unit tests.
-const mountArt = () => ({ show(){}, reset(){}, destroy(){}, preview(){} });
+const mountArt = () => ({
+  show(){}, reset(){}, destroy(){}, preview(){}
+});
 
 test("系统全屏受限时保留播放器，退出和销毁后视频仍在标题下方", async () => {
   const document = new Element(), window = new Element();
@@ -859,13 +892,17 @@ test("播放不主动全屏，点按暂停，长按临时加速，强制全屏�
   hold();
   surface.onpointercancel();
   assert.equal(video.playbackRate, 1.25);
+  assert.equal(stage.classList.contains("boosting"), false);
   const center = {...touch, pointerType:"touch", clientX:150};
   for (const original of [0.75, 1.25, 2, 2.5, 3]) {
     video.playbackRate = original;
     surface.onpointerdown(center);
     hold();
     assert.equal(video.playbackRate, original < 2 ? 2 : 3);
+    assert.equal(stage.classList.contains("boosting"), true);
+    assert.equal(el("boost-rate").textContent, original < 2 ? "2.0X" : "3.0X");
     surface.onpointerup(center);
+    assert.equal(stage.classList.contains("boosting"), false);
     surface.onclick({detail:1});
     assert.equal(video.playbackRate, original);
     assert.equal(video.paused,false);

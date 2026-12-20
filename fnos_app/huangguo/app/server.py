@@ -137,21 +137,37 @@ class AppState:
             self.routes.remember(url)
 
     def reset_client(self, force=False):
+        # Publish a provisional client before probing the remote mirrors. The
+        # first page request can then proceed immediately instead of waiting
+        # for a serial route probe to finish under this lock.
         with self._client_lock:
             if not force and (self.client is not None or time.monotonic() < self._retry_at):
                 return
             try:
                 client = core.SiteClient(self.settings, log=server_log)
                 client.routes = self.routes
-                client.detect_base()
                 self.client = client
-                self.client_error = ""
+                self.client_error = "正在连接站点..."
             except Exception as e:
                 self.client = None
                 self.client_error = str(e)
                 self._retry_at = time.monotonic() + 10
                 server_log("站点连接失败: %s" % e)
-            self.ffmpeg = core.find_ffmpeg(self.settings)
+                return
+        try:
+            client.detect_base()
+        except Exception as e:
+            with self._client_lock:
+                if self.client is client:
+                    self.client = None
+                    self.client_error = str(e)
+                    self._retry_at = time.monotonic() + 10
+            server_log("站点连接失败: %s" % e)
+        else:
+            with self._client_lock:
+                if self.client is client:
+                    self.client_error = ""
+        self.ffmpeg = core.find_ffmpeg(self.settings)
 
     def get_client(self):
         client = self.client
@@ -163,6 +179,7 @@ class AppState:
         return client
 
     def status(self):
+        client = self.client
         output_error = ""
         try:
             output_dir = str(self.settings.output_root(create=False))
@@ -173,7 +190,8 @@ class AppState:
             "version": VERSION,
             "version_label": VERSION_LABEL,
             "routes": self.routes.status(),
-            "site": self.client.base if self.client else self.settings.data.get("base"),
+            "site": client.base if client else self.settings.data.get("base"),
+            "last_browse": getattr(client, "last_browse", ""),
             "site_error": self.client_error,
             "proxy_count": len(self.settings.proxy_urls()),
             "download_dir": str(self.settings.default_download_dir),
@@ -247,7 +265,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 path = path[len(GATEWAY_PREFIX):] or "/"
             if path.startswith("/api/"):
                 return self.api_get(path, parse_qs(parsed.query))
-            versioned = bool(parse_qs(parsed.query).get("v"))
+            query = parse_qs(parsed.query)
+            versioned = bool(query.get("rev") or (query.get("v") and path in (
+                "/artplayer.min.js", "/hls.min.js", "/trim-app.mjs", "/mediabunny.min.mjs")))
             if path in ("/", "/index.html"):
                 return self.serve_static("index.html", versioned=False)
             if path in ("/fn-access.js", "/fn-callback.html", "/fn-callback.js", "/trim-app.mjs", "/style.css", "/browse.css", "/catalog.css", "/state.js", "/orientation.js", "/artplayer.min.js", "/art-bridge.js", "/cinema.css", "/player.js", "/inline.js", "/mediabunny.min.mjs", "/hls.min.js", "/app.js", "/favicon.ico", "/fruit.svg"):
@@ -299,10 +319,13 @@ class AppHandler(BaseHTTPRequestHandler):
             raise core.HGCoreError("请求必须为 JSON 对象")
         return value
 
-    def send_json(self, obj, status=200):
+    def send_json(self, obj, status=200, compress=False):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if compress and len(data) > 2048 and "gzip" in self.headers.get("Accept-Encoding", "").lower():
+            data = gzip.compress(data, compresslevel=1)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -531,7 +554,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     data.update(access)
                 return self.send_json({"ok": True, "data": data})
             if path == "/api/home":
-                return self.send_json({"ok": True, "data": state.get_client().home()})
+                refresh = "no-cache" in self.headers.get("Cache-Control", "").lower()
+                return self.send_json({"ok": True, "data": state.get_client().cached_home(refresh)}, compress=True)
             if path == "/api/rank":
                 typ = (query.get("type") or ["hot"])[0]
                 return self.send_json({"ok": True, "data": state.get_client().rank(typ)})
@@ -542,8 +566,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 items, pg = state.get_client().catalog_page(
                     key, self._int_param(param("page", "1"), "页码", 1), param("view"), param("slug"), param("q"))
                 if path in ("/api/topics", "/api/topic"):
-                    return self.send_json({"ok": True, "data": items, "pagination": pg})
-                return self.send_json({"ok": True, "data": {"items": items, "pagination": pg}})
+                    return self.send_json({"ok": True, "data": items, "pagination": pg}, compress=True)
+                return self.send_json({"ok": True, "data": {"items": items, "pagination": pg}}, compress=True)
             if path == "/api/module":
                 key = (query.get("key") or ["duanju"])[0]
                 if key not in core.MODULES:

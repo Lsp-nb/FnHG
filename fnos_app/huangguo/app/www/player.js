@@ -340,7 +340,10 @@ function mountTransport(video, toggle, hasSource, save, post) {
     clearTimeout(lastTap?.timer);
     lastTap = null;
     clearTimeout(hold);
-    if (press?.boost) video.playbackRate = press.rate;
+    if (press?.boost) {
+      stage.classList.remove("boosting");
+      video.playbackRate = press.rate;
+    }
     press = dragging = null;
     if (time.dataset.preview) progress();
     note.hidden = true;
@@ -378,8 +381,8 @@ function mountTransport(video, toggle, hasSource, save, post) {
       press.boost = suppressTap = true;
       press.rate = video.playbackRate;
       video.playbackRate = press.rate >= 2 ? 3 : 2;
-      note.textContent = "▶▶  " + video.playbackRate + "× 加速";
-      note.hidden = false;
+      el("boost-rate").textContent = video.playbackRate.toFixed(1) + "X";
+      stage.classList.add("boosting");
       reveal();
     }, 400);
   }

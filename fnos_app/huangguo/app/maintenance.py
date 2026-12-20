@@ -28,18 +28,23 @@ def prune(directory, pattern, days, budget, keep=()):
 def maintain(state, cache, stop, log):
     tick = 0
     while not stop.is_set():
-        try:
-            if tick % 360 == 0:
-                state.routes.launch("refresh")
-            state.media.cleanup()
-            state.playback.cleanup()
-            if tick % 60 == 0:
-                prune(cache, r"[0-9a-f]{64}\.(jpg|jpeg|png|gif|webp|bmp)", 30, 256 << 20)
+        steps = []
+        if tick % 360 == 0:
+            steps.append(("刷新线路", lambda: state.routes.launch("refresh")))
+        steps.append(("清理媒体会话", state.media.cleanup))
+        steps.append(("清理播放会话", state.playback.cleanup))
+        if tick % 60 == 0:
+            steps.append(("清理图片缓存", lambda: prune(cache, r"[0-9a-f]{64}\.(jpg|jpeg|png|gif|webp|bmp)", 30, 256 << 20)))
+            def prune_logs():
                 jobs = state.jobs
                 with jobs.lock:
                     keep = {job.log_path.name for job in jobs.jobs.values()}
                 prune(jobs.logs_dir, r"[0-9a-f]{12}\.log(\.1)?", 30, 32 << 20, keep)
-        except OSError as exc:
-            log("清理缓存失败: %s" % exc)
+            steps.append(("清理任务日志", prune_logs))
+        for name, action in steps:
+            try:
+                action()
+            except Exception as exc:
+                log("%s失败: %s" % (name, exc))
         tick += 1
         stop.wait(60)

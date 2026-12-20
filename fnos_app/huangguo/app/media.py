@@ -30,7 +30,7 @@ def byte_range(header, size):
 
 
 class MediaService:
-    def __init__(self, root, slots=3, ttl=600):
+    def __init__(self, root, slots=12, ttl=600):
         self.root = root
         self.ttl = ttl
         self.slots = threading.BoundedSemaphore(slots)

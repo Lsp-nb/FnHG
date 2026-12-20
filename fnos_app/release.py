@@ -57,11 +57,18 @@ def main():
         if before == '0' * 40:
             print('新建分支，首次发布请手动运行工作流。')
             return
-        old = subprocess.check_output(['git', 'show', f'{before}:{MANIFEST}'], encoding='utf8')
+        try:
+            old = subprocess.check_output(['git', 'show', f'{before}:{MANIFEST}'],
+                                          encoding='utf8', stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            print('无法读取推送前的版本清单，跳过自动发布；如需发布请手动运行工作流。')
+            return
         if not should_publish(version, manifest_version(old)):
             print('版本未递增，跳过发布。')
             return
-    notes = release_notes(version, Path('CHANGELOG.md').read_text('utf8'),
+    changelog_path = Path('CHANGELOG.md')
+    changelog = changelog_path.read_text('utf8') if changelog_path.is_file() else ''
+    notes = release_notes(version, changelog,
                           manifest_fields(manifest).get('changelog', ''))
     dest = Path('dist/release')
     dest.mkdir(parents=True, exist_ok=True)

@@ -805,3 +805,95 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(self.routes.status()["video"]["ok"])
         self.state.client.base = routes.SEEDS[1]
         self.assertEqual(self.routes.status()["video"], {})
+
+
+class OptimizationRegressionTests(unittest.TestCase):
+    def test_online_playback_slots_isolated_from_local_media_slots(self):
+        import playback as pb
+        state = Mock()
+        state.media = media.MediaService(lambda: Path("."), slots=1)
+        state.settings.proxy_urls.return_value = []
+        state.get_client.return_value.base = "https://huangguoai.com"
+        state.get_client.return_value.playback.return_value = {"url": "https://test.tjyyjk.cn/main.m3u8"}
+        service = pb.Playback(state, slots=1)
+        with state.media.slots:
+            with patch.object(pb.Playlist, "fetch", return_value=(b"#EXTM3U", "application/vnd.apple.mpegurl", None)):
+                res = service.start("alice", 42, 1, True)
+            self.assertEqual(res["kind"], "hls")
+
+    def test_api_rejected_does_not_retry_across_proxies(self):
+        import urllib.error
+        client = hg_site.HttpClient("https://example.com", proxies=["http://p1.invalid", "http://p2.invalid"], retries=2)
+        err = urllib.error.HTTPError("https://example.com/x", 404, "Not Found", {}, io.BytesIO(b"missing"))
+        for opener in [client._direct, *client._proxy_openers]:
+            opener.open = Mock(side_effect=err)
+        with self.assertRaises(hg_site.ApiRejected):
+            client.request("GET", "/x")
+        total_calls = sum(o.open.call_count for o in [client._direct, *client._proxy_openers])
+        self.assertEqual(total_calls, 1)
+
+    def test_broken_renewal_result_keeps_current_playlist(self):
+        import playback as pb
+        first = Mock()
+        first.initial = (b"#EXTM3U\n#EXTINF:3,\n1", "test", None)
+        session = pb.StreamSession(first, lambda: Mock(initial=None))
+        session.refresh_at = 0
+        self.assertIs(session.current(), first)
+        self.assertIs(session.playlist, first)
+
+    def test_image_proxy_rejects_userinfo_and_nonstandard_port(self):
+        h = server.AppHandler.__new__(server.AppHandler)
+        for bad in (
+            "https://user:pass@pic.hfdqcn.cn/upload_01/a.jpg",
+            "https://pic.hfdqcn.cn:8443/upload_01/a.jpg",
+        ):
+            with self.assertRaises(hg_site.HGCoreError):
+                h.handle_image(bad)
+
+    def test_static_asset_caching_and_304(self):
+        h = server.AppHandler.__new__(server.AppHandler)
+        h.headers = {"Accept-Encoding": "gzip"}
+        h.wfile = io.BytesIO()
+        sent = {}
+        h.send_response = lambda code: sent.__setitem__("status", code)
+        h.send_header = lambda k, v: sent.setdefault("headers", {}).__setitem__(k, v)
+        h.end_headers = lambda: None
+        h.serve_static("app.js", versioned=True)
+        self.assertEqual(sent["status"], 200)
+        self.assertIn("immutable", sent["headers"]["Cache-Control"])
+        self.assertEqual(sent["headers"].get("Content-Encoding"), "gzip")
+        etag = sent["headers"]["ETag"]
+
+        sent2 = {}
+        h.headers = {"If-None-Match": etag}
+        h.send_response = lambda code: sent2.__setitem__("status", code)
+        h.send_header = lambda k, v: sent2.setdefault("headers", {}).__setitem__(k, v)
+        h.serve_static("app.js", versioned=True)
+        self.assertEqual(sent2["status"], 304)
+
+    def test_invalid_query_int_returns_400(self):
+        h = server.AppHandler.__new__(server.AppHandler)
+        h.state = Mock()
+        h.headers = {"X-Trim-Userid": "1001", "X-Trim-Isadmin": "true"}
+        h.send_json = Mock()
+        h.api_get("/api/detail", {"id": ["not-a-number"]})
+        self.assertEqual(h.send_json.call_args.args[1], 400)
+
+    def test_maintain_survives_non_os_exception(self):
+        import threading
+        import maintenance
+        state = Mock()
+        state.routes.launch.side_effect = RuntimeError("boom")
+        stop = threading.Event()
+        def stop_after_cleanup():
+            stop.set()
+        state.playback.cleanup.side_effect = stop_after_cleanup
+        logs = []
+        with tempfile.TemporaryDirectory() as tmp:
+            state.jobs.lock = threading.Lock()
+            state.jobs.jobs = {}
+            state.jobs.logs_dir = Path(tmp)
+            maintenance.maintain(state, Path(tmp), stop, logs.append)
+        state.media.cleanup.assert_called_once()
+        state.playback.cleanup.assert_called_once()
+        self.assertTrue(any("boom" in msg for msg in logs))

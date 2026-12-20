@@ -1,5 +1,5 @@
 appname=huangguo
-version=0.0.3
+version=0.0.4
 display_name=飞牛黄果
 desc=在飞牛上浏览短剧、在线播放、收藏和续播。管理员可授权下载目录、管理任务和本地片库。
 source=thirdparty
@@ -13,4 +13,4 @@ install_dep_apps=python312
 ctl_stop=true
 micro_app=true
 disable_authorization_path=false
-changelog=0.0.3 支持从多个发布页刷新线路，修复跨域视频分片加载失败、封面缺失和升级后误入设置的问题。优化顶栏和搜索入口。
+changelog=0.0.4 优化本地与在线播放并发、续期卡顿、连接复用与静态资源缓存压缩；加固图片代理与 FFmpeg 下载安全，优化前端滚动与交互细节。

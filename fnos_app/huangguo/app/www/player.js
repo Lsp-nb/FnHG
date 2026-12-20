@@ -57,15 +57,17 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   let saved = post ? (resume.ep === m.postIndex + 1 ? {...resume,ep:1} : {}) : resume;
   let lastProgress = "";
   let ep = eps.includes(startEpisode) ? startEpisode : eps.includes(saved.ep) ? saved.ep : eps[0];
+  const fragment = !post && document.createDocumentFragment ? document.createDocumentFragment() : null;
   const buttons = post ? [] : eps.map(n => {
     const btn = document.createElement("button");
     btn.textContent = String(n).padStart(2,"0");
     btn.title = "第 " + n + " 集" + (local.has(n) ? " · 已下载" : "");
     btn.classList.toggle("on-disk", local.has(n));
     btn.onclick = () => play(n);
-    picker.appendChild(btn);
+    (fragment || picker).appendChild(btn);
     return btn;
   });
+  if (fragment) picker.appendChild(fragment);
   const knownLines = new Map();
   function updateOptions() {
     const lines = knownLines.get(ep);
@@ -147,7 +149,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
       if (request !== generation) return;
       const disk = source?.kind === "local";
       if (!disk && !retry && source?.kind === "hls") {
-        if (source.line === "hevc") line.value = "main";
+        if (!post && source.line === "hevc") line.value = "main";
         return play(ep, true, paused);
       }
       stop();
@@ -273,11 +275,15 @@ function mountTransport(video, toggle, hasSource, save, post) {
     time.dataset.preview = "1";
     time.textContent = clock(target) + " / " + clock(length);
   }
+  let lastLength = -1, lastWidth = 0, lastHeight = 0;
   function progress() {
     const length = Number.isFinite(video.duration) ? video.duration : 0;
     const t = video.currentTime || 0;
-    seek.disabled = !length;
-    seek.max = length || 1;
+    if (length !== lastLength) {
+      lastLength = length;
+      seek.disabled = !length;
+      seek.max = length || 1;
+    }
     const target = dragging?.target ?? press?.target;
     if (length && target != null) preview(target, length);
     else {
@@ -289,10 +295,14 @@ function mountTransport(video, toggle, hasSource, save, post) {
       }
     }
     // Letterbox size only affects control placement, never device orientation.
-    if (video.videoWidth && video.videoHeight) {
-      stage.style.setProperty("--frame-half", (50 * video.videoHeight / video.videoWidth) + "vw");
+    if (video.videoWidth !== lastWidth || video.videoHeight !== lastHeight) {
+      lastWidth = video.videoWidth || 0;
+      lastHeight = video.videoHeight || 0;
+      if (lastWidth && lastHeight) {
+        stage.style.setProperty("--frame-half", (50 * lastHeight / lastWidth) + "vw");
+      }
+      if (lastHeight) stage.classList.toggle("portrait", lastHeight > lastWidth);
     }
-    if (video.videoHeight) stage.classList.toggle("portrait", video.videoHeight > video.videoWidth);
   }
   function reveal() {
     clearTimeout(fade);

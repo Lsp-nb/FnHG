@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """飞牛黄果 fnOS 应用后端（标准库 HTTP 服务）。"""
 
+import gzip
 import hashlib
 import json
 import mimetypes
@@ -39,7 +40,7 @@ GATEWAY_PREFIX = (os.environ.get("GATEWAY_PREFIX") or "/app/huangguo").rstrip("/
 SOCKET_PATH = os.environ.get("SOCKET_PATH") or ""
 PORT = int(os.environ.get("PORT") or 0)
 WWW_DIR = APP_DIR / "www"
-VERSION = "0.0.3"
+VERSION = "0.0.4"
 VERSION_LABEL = "正式版"
 # Operations open to a signed-in non-administrator. All NAS operations are
 # administrator-only even if the desktop entry is visible to all users.
@@ -131,7 +132,8 @@ class AppState:
                 client.detected = True
                 self.client = client
                 self.client_error = ""
-                self.routes.video = {}
+                with self.routes.lock:
+                    self.routes.video = {}
             self.routes.remember(url)
 
     def reset_client(self, force=False):
@@ -152,11 +154,13 @@ class AppState:
             self.ffmpeg = core.find_ffmpeg(self.settings)
 
     def get_client(self):
-        if self.client is None:
+        client = self.client
+        if client is None:
             self.reset_client()
-        if self.client is None:
+            client = self.client
+        if client is None:
             raise core.HGCoreError(self.client_error or "站点未连接")
-        return self.client
+        return client
 
     def status(self):
         output_error = ""
@@ -239,23 +243,25 @@ class AppHandler(BaseHTTPRequestHandler):
             # The fnOS desktop opens the bare prefix in an iframe. Serve it
             # directly so the gateway need not redirect a newly opened tab.
             path = raw_path
-            if path.startswith(GATEWAY_PREFIX):
+            if path == GATEWAY_PREFIX or path.startswith(GATEWAY_PREFIX + "/"):
                 path = path[len(GATEWAY_PREFIX):] or "/"
             if path.startswith("/api/"):
                 return self.api_get(path, parse_qs(parsed.query))
+            versioned = bool(parse_qs(parsed.query).get("v"))
             if path in ("/", "/index.html"):
-                return self.serve_static("index.html")
+                return self.serve_static("index.html", versioned=False)
             if path in ("/fn-access.js", "/fn-callback.html", "/fn-callback.js", "/trim-app.mjs", "/style.css", "/browse.css", "/catalog.css", "/state.js", "/orientation.js", "/artplayer.min.js", "/art-bridge.js", "/cinema.css", "/player.js", "/inline.js", "/mediabunny.min.mjs", "/hls.min.js", "/app.js", "/favicon.ico", "/fruit.svg"):
-                return self.serve_static(path.lstrip("/"))
-            return self.serve_static("index.html")
-        except Exception as e:
-            self.send_json({"ok": False, "error": str(e)}, 500)
+                return self.serve_static(path.lstrip("/"), versioned=versioned)
+            return self.serve_static("index.html", versioned=False)
+        except Exception:
+            server_log("GET error: %s" % traceback.format_exc())
+            self.send_json({"ok": False, "error": "服务器内部错误"}, 500)
 
     def do_POST(self):
         try:
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
-            if path.startswith(GATEWAY_PREFIX):
+            if path == GATEWAY_PREFIX or path.startswith(GATEWAY_PREFIX + "/"):
                 path = path[len(GATEWAY_PREFIX):] or "/"
             if not path.startswith("/api/"):
                 return self.send_json({"ok": False, "error": "not found"}, 404)
@@ -269,8 +275,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.api_post(path, body)
         except core.HGCoreError as e:
             self.send_json({"ok": False, "error": str(e)}, 400)
-        except Exception as e:
-            self.send_json({"ok": False, "error": str(e)}, 500)
+        except Exception:
+            server_log("POST error: %s" % traceback.format_exc())
+            self.send_json({"ok": False, "error": "服务器内部错误"}, 500)
 
     # ---------- helpers ----------
     def read_json(self):
@@ -310,7 +317,28 @@ class AppHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def serve_static(self, rel):
+    _static_lock = threading.Lock()
+    _static_cache = {}
+    _COMPRESSIBLE = frozenset({".js", ".mjs", ".css", ".svg", ".json"})
+
+    def _cached_static(self, target):
+        info = target.stat()
+        sig = (info.st_mtime_ns, info.st_size)
+        with self._static_lock:
+            entry = self._static_cache.get(target)
+            if entry and entry[0] == sig:
+                return entry[1], entry[2], entry[3]
+        raw = target.read_bytes()
+        etag = '"%s"' % hashlib.sha256(raw).hexdigest()[:16]
+        gz = gzip.compress(raw, compresslevel=6) if (
+            target.suffix.lower() in self._COMPRESSIBLE and len(raw) >= 1024) else None
+        if gz is not None and len(gz) >= len(raw):
+            gz = None
+        with self._static_lock:
+            self._static_cache[target] = (sig, raw, gz, etag)
+        return raw, gz, etag
+
+    def serve_static(self, rel, versioned=False):
         rel = rel.replace("\\", "/").lstrip("/")
         target = (WWW_DIR / rel).resolve()
         try:
@@ -320,17 +348,41 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"ok": False, "error": "forbidden"}, 403)
         if not target.is_file():
             target = WWW_DIR / "index.html"
-        try:
-            data = target.read_bytes()
-        except Exception:
-            return self.send_json({"ok": False, "error": "not found"}, 404)
+        ctype = CONTENT_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         if target.name == "index.html":
+            try:
+                data = target.read_bytes()
+            except Exception:
+                return self.send_json({"ok": False, "error": "not found"}, 404)
             data = data.replace(b"__HG_BROWSER_SCOPE__", self.state.browser_scope.encode("ascii"))
             role = b"admin" if self.is_admin() else b"viewer"
             data = data.replace(b"__HG_ROLE__", role)
-        ctype = CONTENT_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        # 前端资源全部禁用缓存，避免 fnOS 更新后仍加载旧 CSS/JS
-        self.send_bytes(data, ctype, cache=False)
+            return self.send_bytes(data, ctype, cache=False)
+        try:
+            raw, gz, etag = self._cached_static(target)
+        except Exception:
+            return self.send_json({"ok": False, "error": "not found"}, 404)
+        cache_control = "public, max-age=31536000, immutable" if versioned else "no-cache"
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.end_headers()
+            return
+        use_gz = gz is not None and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        body = gz if use_gz else raw
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache_control)
+        if gz is not None:
+            self.send_header("Vary", "Accept-Encoding")
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     _image_lock = threading.Lock()
     _pending_images = {}
@@ -348,7 +400,13 @@ class AppHandler(BaseHTTPRequestHandler):
         if not url:
             raise core.HGCoreError("缺少 url")
         parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
+        if parsed.scheme not in ("http", "https") or parsed.username is not None or parsed.password is not None:
+            raise core.HGCoreError("图片 URL 无效")
+        try:
+            port = parsed.port
+        except ValueError:
+            raise core.HGCoreError("图片 URL 无效")
+        if port not in (None, 80, 443):
             raise core.HGCoreError("图片 URL 无效")
         host = (parsed.hostname or "").lower()
         if not any(host == s.lstrip(".") or host.endswith(s) for s in ALLOWED_IMAGE_SUFFIXES):
@@ -361,10 +419,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 and re.fullmatch(r"auth_key=[0-9]{10}-[0-9]+-[0-9]+-[a-fA-F0-9]{32}", parsed.query)):
             key = parsed._replace(query="", fragment="").geturl()
         with self._image_lock:
-            pending = self._pending_images.get(url)
+            pending = self._pending_images.get(key)
             owner = pending is None
             if owner:
-                self._pending_images[url] = pending = Future()
+                self._pending_images[key] = pending = Future()
         if owner:
             try:
                 pending.set_result(self.load_image(url, key))
@@ -372,7 +430,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 pending.set_exception(exc)
             finally:
                 with self._image_lock:
-                    del self._pending_images[url]
+                    self._pending_images.pop(key, None)
         data, ext = pending.result()
         return self.send_bytes(data, CONTENT_TYPES["." + ext])
 
@@ -402,6 +460,30 @@ class AppHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
         return data, ext
+
+    @staticmethod
+    def _int_param(value, name="参数", default=None):
+        if value in (None, ""):
+            if default is not None:
+                return default
+            raise core.HGCoreError("缺少" + name)
+        try:
+            if isinstance(value, bool):
+                raise ValueError
+            return int(value)
+        except (TypeError, ValueError):
+            raise core.HGCoreError("无效的" + name)
+
+    @staticmethod
+    def _float_param(value, name="参数", default=0.0):
+        if value in (None, ""):
+            return default
+        try:
+            if isinstance(value, bool):
+                raise ValueError
+            return float(value)
+        except (TypeError, ValueError):
+            raise core.HGCoreError("无效的" + name)
 
     # ---------- GET ----------
     def api_get(self, path, query):
@@ -458,7 +540,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     return (query.get(name) or [default])[0]
                 key = param("key") if path == "/api/catalog" else path.rsplit("/", 1)[1]
                 items, pg = state.get_client().catalog_page(
-                    key, int(param("page", "1")), param("view"), param("slug"), param("q"))
+                    key, self._int_param(param("page", "1"), "页码", 1), param("view"), param("slug"), param("q"))
                 if path in ("/api/topics", "/api/topic"):
                     return self.send_json({"ok": True, "data": items, "pagination": pg})
                 return self.send_json({"ok": True, "data": {"items": items, "pagination": pg}})
@@ -466,12 +548,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 key = (query.get("key") or ["duanju"])[0]
                 if key not in core.MODULES:
                     raise core.HGCoreError("未知模块")
-                page = int((query.get("page") or ["1"])[0])
+                page = self._int_param((query.get("page") or ["1"])[0], "页码", 1)
                 sort = "new" if query.get("sort") == ["new"] else None
                 items, pg = state.get_client().module_page(key, page, sort=sort)
                 return self.send_json({"ok": True, "data": {"items": items, "pagination": pg}})
             if path == "/api/recent":
-                limit = int((query.get("limit") or ["50"])[0])
+                limit = self._int_param((query.get("limit") or ["50"])[0], "数量限制", 50)
                 return self.send_json({"ok": True, "data": state.get_client().recent(limit)})
             if path == "/api/local-cover":
                 try:
@@ -485,7 +567,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/downloaded":
                 return self.send_json({"ok": True, "data": local_series(state.settings.output_root(create=False))})
             if path == "/api/detail":
-                sid = int((query.get("id") or ["0"])[0])
+                sid = self._int_param((query.get("id") or ["0"])[0], "作品编号", 0)
                 try:
                     local = downloaded(state.settings.output_root(create=False), sid) if admin else {}
                 except (core.HGCoreError, OSError):
@@ -511,7 +593,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         continue
                 return self.send_json({"ok": True, "data": detail})
             if path == "/api/post":
-                pid = int((query.get("id") or ["0"])[0])
+                pid = self._int_param((query.get("id") or ["0"])[0], "文章编号", 0)
                 post = dict(state.get_client().post(pid))
                 post.pop("video_url", None)
                 post["personal"] = state.personal.state(owner, "post", pid)
@@ -519,8 +601,8 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/library":
                 q = (query.get("q") or [""])[0]
                 module = (query.get("module") or [""])[0] or None
-                min_score = float((query.get("min_score") or ["0"])[0] or 0)
-                limit = int((query.get("limit") or ["100"])[0])
+                min_score = self._float_param((query.get("min_score") or ["0"])[0], "最低评分", 0.0)
+                limit = self._int_param((query.get("limit") or ["100"])[0], "数量限制", 100)
                 return self.send_json({"ok": True, "data": {
                     "items": state.library.search(q, module, min_score, limit),
                     "stats": state.library.stats(),
@@ -541,9 +623,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"ok": False, "error": "not found"}, 404)
         except core.HGCoreError as e:
             self.send_json({"ok": False, "error": str(e)}, 400)
-        except Exception as e:
+        except Exception:
             server_log("GET %s error: %s" % (path, traceback.format_exc()))
-            self.send_json({"ok": False, "error": str(e)}, 500)
+            self.send_json({"ok": False, "error": "服务器内部错误"}, 500)
 
     @staticmethod
     def complete_storage_setup():
@@ -573,12 +655,13 @@ class AppHandler(BaseHTTPRequestHandler):
                     index = body.get("index")
                     if type(index) is not int or not 0 <= index <= 99999:
                         raise core.HGCoreError("无效的文章视频编号")
-                    data = state.playback.start(owner, int(body.get("id") or 0), 1, True, post_index=index)
+                    data = state.playback.start(owner, self._int_param(body.get("id"), "文章编号", 0), 1, True, post_index=index)
                     return self.send_json({"ok": True, "data": data})
                 line = body.get("line", "auto")
                 if line == "local" and not admin:
                     return self.admin_required()
-                data = state.playback.start(owner, int(body["id"]), int(body["ep"]),
+                data = state.playback.start(owner, self._int_param(body.get("id"), "作品编号"),
+                                            self._int_param(body.get("ep"), "集数"),
                                             not admin or body.get("online") is True, line)
                 return self.send_json({"ok": True, "data": data})
             if path == "/api/storage/dismiss":
@@ -620,6 +703,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     updates["base"] = updates["base"].rstrip("/")
                     updates["route_mode"] = "manual" if updates["base"] else "auto"
                 if updates.get("base"):
+                    if any(c in updates["base"] for c in "\r\n"):
+                        raise core.HGCoreError("站点地址必须为有效的 HTTP 或 HTTPS 地址")
                     base = urlparse(updates["base"])
                     if base.scheme not in ("http", "https") or not base.hostname:
                         raise core.HGCoreError("站点地址必须为有效的 HTTP 或 HTTPS 地址")
@@ -639,7 +724,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     self.complete_storage_setup()
                 state.ffmpeg = core.find_ffmpeg(state.settings)
                 if changed.intersection({"base", "proxies", "proxy", "timeout", "retries"}):
-                    state.routes.video = {}
+                    with state.routes.lock:
+                        state.routes.video = {}
                     state.client_error = "正在连接站点..."
                     threading.Thread(target=state.reset_client, args=(True,), daemon=True).start()
                     if changed.intersection({"base", "proxies", "proxy"}):
@@ -650,7 +736,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if path in ("/api/download", "/api/download_post"):
                 state.settings.output_root(create=False)
             if path == "/api/download":
-                sid = int(body.get("id") or 0)
+                sid = self._int_param(body.get("id"), "短剧 ID", 0)
                 if not sid:
                     raise core.HGCoreError("缺少短剧 ID")
                 eps = str(body.get("eps") or "all")
@@ -661,7 +747,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 job = state.jobs.submit("download", "下载短剧 #%s" % sid, params)
                 return self.send_json({"ok": True, "data": job.snapshot()})
             if path == "/api/download_post":
-                pid = int(body.get("id") or 0)
+                pid = self._int_param(body.get("id"), "吃瓜 ID", 0)
                 if not pid:
                     raise core.HGCoreError("缺少吃瓜 ID")
                 params = dict(post_id=pid, cover=bool(body.get("cover", False)))
@@ -670,7 +756,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/sync":
                 params = dict(incremental=bool(body.get("incremental", True)),
                               with_detail=bool(body.get("with_detail", False)),
-                              detail_limit=int(body.get("detail_limit") or 0))
+                              detail_limit=self._int_param(body.get("detail_limit"), "详情数量", 0))
                 job = state.jobs.submit("sync", "同步全库", params)
                 return self.send_json({"ok": True, "data": job.snapshot()})
             if path == "/api/routes":
@@ -698,9 +784,9 @@ class AppHandler(BaseHTTPRequestHandler):
             return self.send_json({"ok": False, "error": "not found"}, 404)
         except core.HGCoreError as e:
             self.send_json({"ok": False, "error": str(e)}, 400)
-        except Exception as e:
+        except Exception:
             server_log("POST %s error: %s" % (path, traceback.format_exc()))
-            self.send_json({"ok": False, "error": str(e)}, 500)
+            self.send_json({"ok": False, "error": "服务器内部错误"}, 500)
 
 
 if UnixStreamServer is not None:

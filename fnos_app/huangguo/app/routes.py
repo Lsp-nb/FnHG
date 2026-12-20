@@ -183,20 +183,23 @@ class Routes:
         site = None
         try:
             if action == "reconnect":
-                self.video = {}
+                with self.lock:
+                    self.video = {}
                 self.state.reset_client(force=True)
-                self.warning = self.state.client_error
+                with self.lock:
+                    self.warning = self.state.client_error
                 return
             if action == "video":
                 site = self.state.get_client()
-                slots = self.state.media.slots
+                slots = getattr(self.state.playback, "slots", self.state.media.slots)
                 if not slots.acquire(False):
                     raise HGCoreError("播放连接已满，请稍后检测")
                 try:
                     self.test_video(site)
                 finally:
                     slots.release()
-                self.video = dict(site=site.base, ok=True, at=time.time(), text="播放列表和首个分片可访问")
+                with self.lock:
+                    self.video = dict(site=site.base, ok=True, at=time.time(), text="播放列表和首个分片可访问")
                 return
             if action == "refresh":
                 try:
@@ -207,7 +210,8 @@ class Routes:
                             self.last = ""
                         self.save()
                 except Exception:
-                    self.warning = "发布页更新失败，已沿用缓存或内置线路"
+                    with self.lock:
+                        self.warning = "发布页更新失败，已沿用缓存或内置线路"
             base = self.state.settings.data.get("base")
             urls = self.candidates()
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -217,16 +221,18 @@ class Routes:
                 self.checked = time.time()
             valid = [url for url in urls if results[url]]
             if not valid:
-                self.warning = "全部线路检测失败，请检查 NAS 网络与代理"
+                with self.lock:
+                    self.warning = "全部线路检测失败，请检查 NAS 网络与代理"
             elif base == self.state.settings.data.get("base"):
                 chosen = base if base in valid else min(valid, key=results.get)
                 self.state.use_site(chosen, base)
         except Exception as exc:
-            if action == "video":
-                self.video = dict(site=getattr(site, "base", None), ok=False, at=time.time(),
-                                  text=str(exc)[:90] if isinstance(exc, HGCoreError) else "视频源连接失败")
-            else:
-                self.warning = "测速失败，请稍后重试"
+            with self.lock:
+                if action == "video":
+                    self.video = dict(site=getattr(site, "base", None), ok=False, at=time.time(),
+                                      text=str(exc)[:90] if isinstance(exc, HGCoreError) else "视频源连接失败")
+                else:
+                    self.warning = "测速失败，请稍后重试"
         finally:
             with self.lock:
                 self.busy = ""

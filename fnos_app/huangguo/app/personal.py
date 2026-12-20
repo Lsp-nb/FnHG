@@ -36,9 +36,12 @@ def metadata(item):
 
 
 class Personal:
+    def _connect(self):
+        return sqlite3.connect(self.path, timeout=10)
+
     def __init__(self, root):
         self.path = root / 'personal.sqlite3'
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(self._connect()) as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS records (
                     owner TEXT, section TEXT, kind TEXT, target INTEGER, slot INTEGER,
@@ -47,13 +50,14 @@ class Personal:
                     finished INTEGER DEFAULT 0, visit TEXT DEFAULT '',
                     PRIMARY KEY(owner, section, kind, target, slot));
                 CREATE INDEX IF NOT EXISTS timeline ON records(owner, section, stamp DESC);
+                CREATE INDEX IF NOT EXISTS item_lookup ON records(owner, kind, target);
             ''')
 
     def listing(self, owner, section, page, q=''):
         if not owner or section not in SECTIONS:
             raise HGCoreError('无效的列表')
         keyword = q.strip().casefold()
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(self._connect()) as db:
             where = 'owner=? AND section=?'
             if keyword:
                 # Existing titles are JSON-escaped. Decode only the user's selected section.
@@ -72,14 +76,14 @@ class Personal:
             return dict(items=items, page=page, pages=pages, total=total)
 
     def resumes(self, owner):
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(self._connect()) as db:
             rows = db.execute("""SELECT target,episode,position FROM records
                 WHERE owner=? AND section='history' AND kind='video' AND position>0 AND finished=0""", (owner,))
             return [dict(id=key, ep=ep, time=pos) for key,ep,pos in rows]
 
     def state(self, owner, kind, target):
         result = dict(episodes=[], collect=False, resume={})
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(self._connect()) as db:
             for section, slot, ep, pos, done in db.execute('''SELECT section,slot,episode,position,finished
                     FROM records WHERE owner=? AND kind=? AND target=?''', (owner,kind,target)):
                 if section == 'likes':
@@ -93,7 +97,7 @@ class Personal:
     def change(self, owner, action, item):
         if not owner:
             raise HGCoreError('需要飞牛网关登录')
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(self._connect()) as db, db:
             if action == 'batch-remove':
                 section, items = item.get('section'), item.get('items')
                 if section not in SECTIONS or not isinstance(items, list) or not 1 <= len(items) <= PAGE_SIZE:

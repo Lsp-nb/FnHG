@@ -158,6 +158,13 @@ class ApiRejected(HGCoreError):
 
 IMAGE_HOST = "pic.hfdqcn.cn"
 IMAGE_TIMEOUT = 6
+IMAGE_MAX_BYTES = 12 * 1024 * 1024
+_SSL_CONTEXT = ssl.create_default_context()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
 class ImageConnections:
@@ -171,24 +178,31 @@ class ImageConnections:
             raise HGCoreError("图片请求繁忙")
         conn = None
         try:
-            try:
-                conn, used = self.idle.get_nowait()
-                if time.monotonic() - used > 20:
-                    conn.close()
-                    conn = None
-            except queue.Empty:
-                pass
+            now = time.monotonic()
+            while True:
+                try:
+                    candidate, used = self.idle.get_nowait()
+                except queue.Empty:
+                    break
+                if now - used > 20:
+                    candidate.close()
+                    continue
+                conn = candidate
+                break
             if conn is None:
-                conn = http.client.HTTPSConnection(IMAGE_HOST, timeout=IMAGE_TIMEOUT)
+                conn = http.client.HTTPSConnection(IMAGE_HOST, timeout=IMAGE_TIMEOUT, context=_SSL_CONTEXT)
             target = parts.path + ("?" + parts.query if parts.query else "")
             conn.request("GET", target, headers={**HEADERS, "Referer": base + "/", "Accept": "*/*"})
             response = conn.getresponse()
             if response.status != 200:
                 response.close()
                 if 300 <= response.status < 400:
-                    return None  # Let the normal opener follow redirects.
+                    raise HGCoreError("图片服务不允许重定向")
                 raise HGCoreError("图片服务返回 HTTP %d" % response.status)
-            data = response.read()
+            data = response.read(IMAGE_MAX_BYTES + 1)
+            if len(data) > IMAGE_MAX_BYTES:
+                response.close()
+                raise HGCoreError("图片内容过大")
             if not response.will_close:
                 self.idle.put((conn, time.monotonic()))
                 conn = None
@@ -233,7 +247,7 @@ class HttpClient:
 
     @staticmethod
     def _make_opener(proxy, *extra_handlers):
-        context = ssl.create_default_context()
+        context = _SSL_CONTEXT
         if not proxy:
             handlers = [
                 urllib.request.ProxyHandler({}),
@@ -269,7 +283,7 @@ class HttpClient:
         return ""
 
     def request(self, method, path, params=None, json_body=None, headers=None,
-                timeout=None, prefer_direct=False, retries=None, max_bytes=None):
+                timeout=None, prefer_direct=False, retries=None, max_bytes=None, allow_redirects=True):
         if path.startswith("http://") or path.startswith("https://"):
             url = path
         else:
@@ -294,8 +308,12 @@ class HttpClient:
         last_err = None
         routes = {}
         for attempt in range(attempts):
-            for opener in self._openers(prefer_direct):
-                route = "直连" if opener is self._direct else "代理%d" % (self._proxy_openers.index(opener) + 1)
+            openers = self._openers(prefer_direct) if allow_redirects else self._image_openers(prefer_direct)
+            for opener in openers:
+                if allow_redirects:
+                    route = "直连" if opener is self._direct else "代理%d" % (self._proxy_openers.index(opener) + 1)
+                else:
+                    route = "直连" if opener is self._no_redirect_direct else "代理%d" % (self._no_redirect_proxies.index(opener) + 1)
                 req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
                 try:
                     with opener.open(req, timeout=timeout or self.timeout) as resp:
@@ -308,12 +326,21 @@ class HttpClient:
                 except urllib.error.HTTPError as e:
                     routes[route] = "HTTP %s" % e.code
                     try:
-                        body = e.read()
+                        body = e.read(4096)
                     except Exception:
                         body = b""
+                    finally:
+                        try:
+                            e.close()
+                        except Exception:
+                            pass
+                    if not allow_redirects and 300 <= e.code < 400:
+                        raise HGCoreError("不允许重定向")
                     error = ApiRejected if e.code in (400, 404, 422) else HGCoreError
                     last_err = error("HTTP %s: %s" % (
                         e.code, body[:200].decode("utf-8", "ignore")))
+                    if error is ApiRejected:
+                        raise last_err
                 except Exception as e:
                     last_err = e
                     reason = getattr(e, "reason", e)
@@ -349,9 +376,23 @@ class HttpClient:
             raise ApiRejected(j.get("msg") or ("接口错误: %s" % path))
         return j.get("data") or {}
 
-    def get_bytes(self, url, prefer_direct=True, timeout=20):
+    def get_bytes(self, url, prefer_direct=True, timeout=20, max_bytes=IMAGE_MAX_BYTES):
         return self.request("GET", url, headers={"Accept": "*/*"},
-                            timeout=timeout, prefer_direct=prefer_direct, retries=1)
+                            timeout=timeout, prefer_direct=prefer_direct, retries=1, max_bytes=max_bytes)
+
+    def _image_openers(self, prefer_direct):
+        if not hasattr(self, "_no_redirect_direct"):
+            self._no_redirect_direct = self._make_opener(None, _NoRedirect())
+            self._no_redirect_proxies = []
+            for p in self.proxies:
+                try:
+                    self._no_redirect_proxies.append(self._make_opener(p, _NoRedirect()))
+                except Exception:
+                    pass
+        openers = list(self._no_redirect_proxies)
+        if prefer_direct:
+            return [self._no_redirect_direct] + openers
+        return openers + [self._no_redirect_direct]
 
     def get_image(self, url):
         parts = urllib.parse.urlsplit(url)
@@ -376,7 +417,7 @@ class HttpClient:
                         raise HGCoreError("图片连接失败") from exc
                     time.sleep(0.15 * (attempt + 1))
         return self.request("GET", url, headers={"Accept": "*/*"}, timeout=IMAGE_TIMEOUT,
-                            prefer_direct=not pooled, retries=0)
+                            prefer_direct=not pooled, retries=0, max_bytes=IMAGE_MAX_BYTES, allow_redirects=False)
 
 
 # ==================== 解析工具 ====================
@@ -599,6 +640,7 @@ class SiteClient:
         self.log = log or _log_noop
         self.base = (settings.data.get("base") or DEFAULT_BASE).rstrip("/")
         self._http = self._new_http(self.base)
+        self._default_http = None
         self.detected = False
         self._detect_lock = threading.Lock()
         self.routes = None
@@ -616,11 +658,13 @@ class SiteClient:
     def http(self):
         return self._http
 
-    def detect_base(self, force=False):
+    def detect_base(self, force=False, failed_base=None):
         if self.detected and not force:
             return self.base
         with self._detect_lock:
             if self.detected and not force:
+                return self.base
+            if force and failed_base and self.detected and self.base != failed_base:
                 return self.base
             candidates = []
             preferred = self.routes.candidates() if self.routes else [self.settings.data.get("base")]
@@ -649,28 +693,32 @@ class SiteClient:
             raise HGCoreError("无法连接站点,请检查网络或代理设置")
 
     def _api_get(self, path, params=None):
+        base = self.base
         try:
             return self._http.api_get(path, params=params)
         except ApiRejected:
             raise
         except HGCoreError:
-            self.detect_base(force=True)
+            self.detect_base(force=True, failed_base=base)
             return self._http.api_get(path, params=params)
 
     def _api_post(self, path, payload=None):
+        base = self.base
         try:
             return self._http.api_post(path, payload=payload)
         except ApiRejected:
             raise
         except HGCoreError:
-            self.detect_base(force=True)
+            self.detect_base(force=True, failed_base=base)
             return self._http.api_post(path, payload=payload)
 
     def _catalog_sources(self):
         # Fast mirrors can lag behind the public catalogue. Respect an explicit
         # route, and never change the playback/download client for browsing.
         if self.base != DEFAULT_BASE and not self.settings.data.get("base"):
-            yield DEFAULT_BASE, self._new_http(DEFAULT_BASE, retries=0)
+            if getattr(self, "_default_http", None) is None:
+                self._default_http = self._new_http(DEFAULT_BASE, retries=0)
+            yield DEFAULT_BASE, self._default_http
         yield self.base, self._http
 
     def home(self):
@@ -1132,18 +1180,15 @@ def image_ext(data):
 def decode_image(raw):
     if not raw:
         return None, ""
-    candidates = []
+    ext = image_ext(raw)
+    if ext:
+        return raw, ext
     if len(raw) % 16 == 0:
         try:
-            candidates.append((True, aes_cbc_decrypt(_KEY, _IV, raw)))
+            data = aes_cbc_decrypt(_KEY, _IV, raw)
         except Exception:
-            pass
-    candidates.append((False, raw))
-    for decrypted, data in candidates:
+            return None, ""
         ext = image_ext(data)
-        if not ext:
-            continue
-        if decrypted:
-            data = _strip_pkcs7(data)
-        return data, ext
+        if ext:
+            return _strip_pkcs7(data), ext
     return None, ""

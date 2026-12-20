@@ -24,6 +24,6 @@ done
 if [[ -d .choose-download-dir ]]; then
   rmdir -- .choose-download-dir || fail
 fi
-rm -f -- browser.id personal.sqlite3 personal.sqlite3-journal install-dir config.log config.json jobs.json routes.json media_hosts.txt library.json library.json.tmp \
+rm -f -- browser.id personal.sqlite3 personal.sqlite3-journal personal.sqlite3-wal personal.sqlite3-shm install-dir config.log config.json jobs.json routes.json media_hosts.txt library.json library.json.tmp \
   download_records.json download_records.json.tmp app.log app.log.1 install.log upgrade.log \
   uninstall.log app.pid ready || fail

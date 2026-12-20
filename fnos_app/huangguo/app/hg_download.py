@@ -85,12 +85,15 @@ def resolve_output_folder(root, title, series_id=None, prefix="", kind="series")
     raise HGCoreError("同名目录过多，无法创建条目目录")
 
 
-def _atomic_write(path, data):
+def _atomic_write(path, data, fsync=False):
     f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     tmp = Path(f.name)
     try:
         with f:
             f.write(data)
+            if fsync:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -308,39 +311,44 @@ class Downloader:
             pass
         raise _OutputChanged("下载目录已变更或失去写入权限，任务已停止。请检查目录设置后重试。")
 
+    def _load_records_unlocked(self):
+        try:
+            if self.records_path.exists():
+                return json.loads(self.records_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        return {}
+
     def load_records(self):
         with _RECORDS_LOCK:
-            try:
-                if self.records_path.exists():
-                    return json.loads(self.records_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-            return {}
+            return self._load_records_unlocked()
+
+    def _save_records_unlocked(self, rec):
+        _atomic_write(self.records_path, json.dumps(rec, ensure_ascii=False, indent=2).encode("utf-8"), fsync=True)
 
     def _save_records(self, rec):
         with _RECORDS_LOCK:
-            tmp = self.records_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(str(tmp), str(self.records_path))
+            self._save_records_unlocked(rec)
 
     def save_records_bulk(self, series_id, eps):
         eps = [int(e) for e in eps]
         if not eps:
             return
-        rec = self.load_records()
-        sid = str(series_id)
-        arr = set()
-        for x in rec.get(sid) or []:
+        with _RECORDS_LOCK:
+            rec = self._load_records_unlocked()
+            sid = str(series_id)
+            arr = set()
+            for x in rec.get(sid) or []:
+                try:
+                    arr.add(int(x))
+                except Exception:
+                    pass
+            arr.update(eps)
+            rec[sid] = sorted(arr)
             try:
-                arr.add(int(x))
-            except Exception:
-                pass
-        arr.update(eps)
-        rec[sid] = sorted(arr)
-        try:
-            self._save_records(rec)
-        except OSError as exc:
-            self.log("下载记录写入失败，已下载文件仍保留: %s" % exc)
+                self._save_records_unlocked(rec)
+            except OSError as exc:
+                self.log("下载记录写入失败，已下载文件仍保留: %s" % exc)
 
     def save_record(self, series_id, ep):
         self.save_records_bulk(series_id, [ep])
@@ -348,10 +356,19 @@ class Downloader:
     def download_m3u8(self, url, out_file, headers=None):
         if not self.ffmpeg:
             raise HGCoreError("未找到 ffmpeg,请在设置中填写 ffmpeg 路径")
+        url_str = str(url or "").strip()
+        if any(c in url_str for c in "\r\n"):
+            raise HGCoreError("下载地址无效")
+        parsed_url = urllib.parse.urlsplit(url_str)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+            raise HGCoreError("下载地址必须为有效的 HTTP 或 HTTPS 链接")
+        base_str = str(self.client.base or "")
+        if any(c in base_str for c in "\r\n"):
+            raise HGCoreError("下载请求头无效")
         out_file = Path(out_file)
         out_file.parent.mkdir(parents=True, exist_ok=True)
         temp = out_file.with_name(out_file.stem + ".part" + out_file.suffix)
-        lines = ["Referer: %s/" % self.client.base,
+        lines = ["Referer: %s/" % base_str,
                  "User-Agent: %s" % HEADERS["User-Agent"]]
         for k, v in (headers or {}).items():
             if not re.fullmatch(r"[A-Za-z0-9-]+", str(k)) or any(c in str(v) for c in "\r\n"):
@@ -360,8 +377,9 @@ class Downloader:
         header = "\r\n".join(lines) + "\r\n"
         cmd = [
             self.ffmpeg, "-y", "-nostdin", "-nostats", "-loglevel", "warning",
+            "-protocol_whitelist", "https,http,tcp,tls,crypto",
             "-rw_timeout", str(int(self.settings.data["timeout"]) * 1000000),
-            "-headers", header, "-i", url,
+            "-headers", header, "-i", url_str,
             "-c", "copy", "-bsf:a", "aac_adtstoasc", str(temp),
         ]
         http_proxies = [p for p in self.client.http.proxies

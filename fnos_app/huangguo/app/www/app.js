@@ -46,11 +46,31 @@
 
   async function api(path, options = {}) {
     const opts = Object.assign({ headers: {} }, options);
+    const timeout = opts.timeout === undefined ? 30000 : opts.timeout;
+    delete opts.timeout;
     if (opts.body && typeof opts.body !== "string") {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.body);
     }
-    const res = await fetch(API + path, opts);
+    let controller, timer;
+    if (!opts.signal && !opts.keepalive && timeout > 0 && typeof AbortController !== "undefined") {
+      controller = new AbortController();
+      opts.signal = controller.signal;
+      timer = setTimeout(() => controller.abort(), timeout);
+    }
+    let res;
+    try {
+      res = await fetch(API + path, opts);
+    } catch (e) {
+      if (controller && controller.signal.aborted) {
+        const err = new Error("请求超时，请稍后重试");
+        err.name = "AbortError";
+        throw err;
+      }
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     let data = null;
     try {
       data = await res.json();
@@ -662,16 +682,26 @@
       if (!$("#site-head").contains(e.target)) expandChannels(false);
     });
     document.addEventListener("keydown", e => {
-      if (e.key === "Escape") {
-        closeBlog();
-        if (!quickPanel.hidden) quickButton.focus({preventScroll:true});
-        closeQuick();
-        expandChannels(false);
-        closeSearch();
+      if (e.key !== "Escape") return;
+      const hadMenu = !blog.hidden || !quickPanel.hidden || $("#site-head").classList.contains("channels-open")
+        || $("#site-search").classList.contains("open") || !$("#suggestions").hidden;
+      closeBlog();
+      if (!quickPanel.hidden) quickButton.focus({preventScroll:true});
+      closeQuick();
+      expandChannels(false);
+      closeSearch();
+      if (!hadMenu && !$("#modal").classList.contains("hidden") && !document.fullscreenElement && !$("#wide-player")) {
+        closeModal();
       }
     });
-    globalThis.addEventListener?.("resize", () => { closeQuick(); layoutNotice(); });
-    globalThis.addEventListener?.("scroll", () => $("#site-head").classList.toggle("scrolled", globalThis.scrollY > 20), {passive:true});
+    let resizeTimer;
+    globalThis.addEventListener?.("resize", () => {
+      closeQuick();
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(layoutNotice, 120);
+    });
+    const siteHead = $("#site-head");
+    globalThis.addEventListener?.("scroll", () => siteHead.classList.toggle("scrolled", globalThis.scrollY > 20), {passive:true});
     mobileLayout?.addEventListener?.("change", () => {
       closeBlog();
       closeSearch();
@@ -853,7 +883,7 @@
     const ep = item.episode_label ? esc(item.episode_label) : item.ep_count ? esc(item.ep_count) + " 集" : "";
     const heat = Number(item.heat ?? item.hot);
     const metric = heat >= 10000 ? (heat / 10000).toFixed(1) + "万" : heat;
-    const tags = (item.tags || []).slice(0, 2).join(" · ");
+    const tags = tagsOf(item).slice(0, 2).join(" · ");
     card.className += " drama";
     card.innerHTML =
       '<div class="poster-wrap"><div class="poster">' + coverHtml(item.cover, item.title, "", posterUrl(item)) + rank +
@@ -1579,8 +1609,14 @@
     const clear = $("#clear-history");
     clear.textContent = state.jobFilter === "all" ? "清空记录" : "清空当前";
     clear.disabled = !!state.removing || !!state.pendingActions.size || !visible.some(finishedJob);
-    for (const [key, filter] of Object.entries(jobFilters)) {
-      $("#count-" + key).textContent = state.jobs.filter(filter).length;
+    const counts = { all: state.jobs.length, active: 0, done: 0, incomplete: 0 };
+    for (const job of state.jobs) {
+      if (!finishedJob(job)) counts.active++;
+      else if (job.status === "done") counts.done++;
+      else counts.incomplete++;
+    }
+    for (const key of Object.keys(jobFilters)) {
+      $("#count-" + key).textContent = counts[key];
       $("#jobs-" + key).setAttribute("aria-pressed", String(key === state.jobFilter));
     }
     updateJobBadge(state.jobs);
@@ -1844,7 +1880,7 @@
         <div class="watch-info">
           <div class="watch-facts"><b>剧情简介</b>
             ${m.score ? '<span>★ ' + esc(m.score) + '</span>' : ''}
-            ${(m.tags || []).map(tag => '<em>' + esc(tag) + '</em>').join('')}
+            ${tagsOf(m).map(tag => '<em>' + esc(tag) + '</em>').join('')}
           </div>
           ${m.desc ? '<p>' + esc(m.desc) + '</p>' : ''}
           <small>${esc(["ID " + m.id, m.author, m.created_at].filter(Boolean).join(" · "))}</small>
@@ -1939,7 +1975,7 @@
             active.querySelector("#stage")?.remove();
             active.querySelector("button").hidden = false;
           }
-          if (InlineMovie.enabled()) InlineMovie.unlock();
+          if (typeof InlineMovie !== "undefined" && InlineMovie.enabled()) InlineMovie.unlock();
           active = slot;
           button.hidden = true;
           slot.insertAdjacentHTML("beforeend", playerMarkup(m));
@@ -2250,13 +2286,14 @@
     $("#settings-refresh").addEventListener("click", () => checkRoutes("reconnect"));
     $("#modal-close").addEventListener("click", closeModal);
     $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.fullscreenElement && !$("#wide-player")) closeModal(); });
   }
 
   function startTimers() {
-    state.statusTimer = setInterval(() => {
-      if (document.visibilityState === "visible" && !disposePlayer) loadStatus();
-    }, 15000);
+    if (isAdmin) {
+      state.statusTimer = setInterval(() => {
+        if (document.visibilityState === "visible" && !disposePlayer) loadStatus();
+      }, 15000);
+    }
     state.jobsTimer = setInterval(() => {
       if (document.visibilityState === "visible" && state.tab === "jobs") loadJobs(true);
     }, 3000);

@@ -104,10 +104,17 @@ class OfflineTest(unittest.TestCase):
         self.settings.data["timeout"] = 13
         with patch.object(subprocess, "Popen", return_value=proc) as popen:
             with self.assertRaises(core.HGCoreError) as result:
-                self.downloader.download_m3u8("mock", self.root / "demo.mp4")
+                self.downloader.download_m3u8("https://example.invalid/video.m3u8", self.root / "demo.mp4")
         cmd = popen.call_args.args[0]
         self.assertEqual(cmd[cmd.index("-rw_timeout") + 1], "13000000")
+        self.assertEqual(cmd[cmd.index("-protocol_whitelist") + 1], "https,http,tcp,tls,crypto")
         self.assertNotIn("secret", str(result.exception))
+
+    def test_ffmpeg_rejects_non_http_url(self):
+        with self.assertRaisesRegex(core.HGCoreError, "HTTP"):
+            self.downloader.download_m3u8("file:///etc/passwd", self.root / "demo.mp4")
+        with self.assertRaisesRegex(core.HGCoreError, "无效"):
+            self.downloader.download_m3u8("https://example.invalid/a.m3u8\r\nX-Test: 1", self.root / "demo.mp4")
 
     def test_legacy_marker(self):
         old = self.root / 'Old'
@@ -124,7 +131,7 @@ class OfflineTest(unittest.TestCase):
         with patch.dict(os.environ, TRIM_API_TOKEN='test-placeholder'):
             with patch.object(subprocess, 'Popen', return_value=proc) as launch:
                 with self.assertRaises(core.HGCoreError):
-                    self.downloader.download_m3u8('mock', self.root / 'video.mp4')
+                    self.downloader.download_m3u8('https://example.invalid/video.m3u8', self.root / 'video.mp4')
             self.assertEqual(launch.call_count, 2)
             self.assertIn('http_proxy', launch.call_args_list[0].kwargs['env'])
             self.assertNotIn('http_proxy', launch.call_args_list[1].kwargs['env'])
@@ -213,7 +220,7 @@ class OfflineTest(unittest.TestCase):
         proc.poll.side_effect = poll
         with patch.object(subprocess, 'Popen', return_value=proc):
             with self.assertRaises(core.Cancelled):
-                self.downloader.download_m3u8('mock', self.root / 'video.mp4')
+                self.downloader.download_m3u8('https://example.invalid/video.m3u8', self.root / 'video.mp4')
         proc.kill.assert_called_once()
         proc.wait.assert_called_once()
         self.assertTrue(proc.stdout.closed)

@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from hg_common import (Cancelled, HGCoreError, MAX_PAGES_PER_MODULE, MAX_TOPIC_PAGES, MODULES, _log_noop, _noop)
+from hg_download import _atomic_write
 
 # ==================== 本地库 ====================
 class Library:
@@ -53,9 +54,8 @@ class Library:
             self._check_loaded()
             self._stats_cache = None
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(str(tmp), str(self.path))
+            payload = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
+            _atomic_write(self.path, payload, fsync=True)
 
     def stats(self):
         with self.lock:
@@ -103,7 +103,7 @@ class Library:
                     tags = " ".join(str(t) for t in (rec.get("tags") or [])).lower()
                     if kw not in title and kw not in desc and kw not in tags:
                         continue
-                results.append(rec)
+                results.append(dict(rec))
             results.sort(key=lambda r: r.get("id", 0), reverse=True)
             return results[:limit] if limit else results
 
@@ -116,7 +116,7 @@ class Library:
                 if kw and kw not in (rec.get("title") or "").lower() \
                         and kw not in (rec.get("desc") or "").lower():
                     continue
-                results.append(rec)
+                results.append(dict(rec))
             results.sort(key=lambda r: r.get("id", 0), reverse=True)
             return results[:limit] if limit else results
 

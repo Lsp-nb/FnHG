@@ -139,6 +139,8 @@ class Playlist:
         self.proxies = proxies
         self.initial = None
         self.urls = {}
+        self.by_key = []
+        self._openers = {}
         self.lock = threading.Lock()
         site = urlsplit(base)
         origin = site.scheme + "://" + site.netloc.rsplit("@", 1)[-1] + "/"
@@ -157,9 +159,15 @@ class Playlist:
                 or (parsed.hostname not in self.hosts and not parsed.hostname.endswith(CDN_SUFFIXES))):
             raise HGCoreError("播放源未获授权（%s）" % (parsed.hostname or "未知域名"))
         with self.lock:
+            existing = self.urls.get(url)
+            if existing is not None:
+                return existing
             if len(self.urls) >= 8192:
                 raise HGCoreError("播放列表过长")
-            return self.urls.setdefault(url, str(len(self.urls)))
+            key = str(len(self.by_key))
+            self.urls[url] = key
+            self.by_key.append(url)
+            return key
 
     def rewrite(self, url, content):
         def link(path):
@@ -181,7 +189,13 @@ class Playlist:
             try:
                 # Proxy handlers can mutate a request. Each route needs a clean copy.
                 attempt = urllib.request.Request(req.full_url, headers=dict(req.header_items()))
-                return HttpClient._make_opener(proxy, NoRedirect()).open(attempt, timeout=12)
+                with self.lock:
+                    opener = self._openers.get(proxy)
+                if opener is None:
+                    opener = HttpClient._make_opener(proxy, NoRedirect())
+                    with self.lock:
+                        self._openers.setdefault(proxy, opener)
+                return opener.open(attempt, timeout=12)
             except urllib.error.HTTPError:
                 raise
             except OSError as exc:
@@ -202,8 +216,12 @@ class Playlist:
     def fetch(self, key, byte_range):
         if key == "0" and self.initial:
             return self.initial
-        with self.lock:
-            url = next((u for u, k in self.urls.items() if k == key), None)
+        url = None
+        if isinstance(key, str) and key.isdecimal():
+            idx = int(key)
+            with self.lock:
+                if 0 <= idx < len(self.by_key):
+                    url = self.by_key[idx]
         if not url:
             raise HGCoreError("无效片段")
         # Playlists and segments can live on different approved CDNs. Keep
@@ -238,6 +256,8 @@ class StreamSession:
         self.renew = renew
         self.retry_at = 0
         self.lock = threading.Lock()
+        self._cond = threading.Condition(self.lock)
+        self._renewing = False
         self.refresh_at = time.monotonic() + 450
 
     @property
@@ -245,21 +265,35 @@ class StreamSession:
         return self.playlist.host
 
     def current(self, failed=None):
-        with self.lock:
-            now = time.monotonic()
+        with self._cond:
             if failed is not None and failed is not self.playlist:
                 return self.playlist
-            if now >= self.refresh_at or (failed is not None and now >= self.retry_at):
-                self.refresh_at = self.retry_at = now + 30
-                try:
-                    fresh = self.renew()
-                    # Only swap flat playlists with identical segment layout and timing.
-                    if (b"#EXTINF:" in fresh.initial[0] and
-                            fresh.initial[0] == self.playlist.initial[0]):
-                        self.playlist = fresh
-                        self.refresh_at = now + 450
-                except (HGCoreError, OSError, ValueError):
-                    pass  # Existing signed segments may still work.
+            if self._renewing:
+                if failed is None:
+                    return self.playlist
+                self._cond.wait(timeout=15)
+                return self.playlist
+            now = time.monotonic()
+            if not (now >= self.refresh_at or (failed is not None and now >= self.retry_at)):
+                return self.playlist
+            self._renewing = True
+            self.refresh_at = self.retry_at = now + 30
+            expected = self.playlist
+        fresh = None
+        try:
+            fresh = self.renew()
+        except (HGCoreError, OSError, ValueError):
+            pass  # Existing signed segments may still work.
+        with self._cond:
+            try:
+                if (fresh is not None and fresh.initial and expected is self.playlist
+                        and b"#EXTINF:" in fresh.initial[0]
+                        and fresh.initial[0] == self.playlist.initial[0]):
+                    self.playlist = fresh
+                    self.refresh_at = time.monotonic() + 450
+            finally:
+                self._renewing = False
+                self._cond.notify_all()
             return self.playlist
 
     def fetch(self, key, byte_range):
@@ -277,10 +311,11 @@ class StreamSession:
 
 
 class Playback:
-    def __init__(self, state, host_file=None):
+    def __init__(self, state, host_file=None, slots=6):
         self.host_file = host_file
         self.state = state
         self.sessions = {}
+        self.slots = threading.BoundedSemaphore(slots)
         self.lock = threading.Lock()
 
     def cleanup(self):
@@ -319,7 +354,7 @@ class Playback:
             if line == "local":
                 raise HGCoreError("本集没有本地 MP4，请切换为自动或在线")
         client = self.state.get_client()
-        slots = self.state.media.slots
+        slots = self.slots
         if not slots.acquire(False):
             raise HGCoreError("播放连接已满，请稍后再试")
         def get_source():
@@ -374,7 +409,7 @@ class Playback:
             if not session or session[0] <= time.monotonic() or session[1] != owner:
                 return handler.send_error(403)
             self.sessions[token] = (time.monotonic() + 600, owner, session[2])
-        slots = self.state.media.slots
+        slots = self.slots
         if not slots.acquire(timeout=0.5):
             return handler.send_error(503)
         try:

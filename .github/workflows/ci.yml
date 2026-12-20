@@ -1,0 +1,28 @@
+name: 飞牛黄果 · 自动化测试
+
+on:
+  push:
+    branches: [main]
+    paths: [fnos_app/**, .github/workflows/**]
+  pull_request:
+    paths: [fnos_app/**, .github/workflows/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 检查生命周期与构建脚本语法
+        run: |
+          bash -n fnos_app/build.sh fnos_app/huangguo/cmd/*
+      - name: 运行后端与前端测试
+        run: |
+          python3 -I -B -m unittest discover -s fnos_app/tests -p 'test_*.py'
+          node --test fnos_app/tests/frontend.test.js fnos_app/tests/fn-access.test.js

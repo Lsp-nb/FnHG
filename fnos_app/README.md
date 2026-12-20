@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [目录](#目录) · [构建与安装](#构建与安装) · [离线回归测试](#离线回归测试) · [第三方组件](#第三方组件)
 
-当前版本为 **0.0.3 正式版**。应用 ID 为 `huangguo`，统一网关入口为 `/app/huangguo`。后端使用 Python 标准库，前端使用原生 JavaScript 和 ArtPlayer。运行环境为 fnOS 1.1.3100 或更高版本和飞牛的 `python312`。
+当前版本为 **0.0.4 正式版**。应用 ID 为 `huangguo`，统一网关入口为 `/app/huangguo`。后端使用 Python 标准库，前端使用原生 JavaScript 和 ArtPlayer。运行环境为 fnOS 1.1.3100 或更高版本和飞牛的 `python312`。
 
 ## 我的记录
 
@@ -83,8 +83,8 @@ python -B fnos_app/build.py --nosign
 
 | 构建选项 | FPK 清单中的 `platform` | 输出示例 |
 | --- | --- | --- |
-| `--platform x86` | `x86` | `huangguo-0.0.3-x86_64.fpk` |
-| `--platform arm` | `arm` | `huangguo-0.0.3-arm64.fpk` |
+| `--platform x86` | `x86` | `huangguo-0.0.4-x86_64.fpk` |
+| `--platform arm` | `arm` | `huangguo-0.0.4-arm64.fpk` |
 | `--platform both`（默认） | 分别写入上面两个值 | 两个安装包和两个校验文件 |
 
 [飞牛应用清单](https://developer.fnnas.com/docs/core-concepts/manifest)中的平台字段决定安装目标。应用使用 Python 和浏览器脚本，Python 运行时与 FFmpeg 由目标 NAS 提供。构建脚本准备一次公共资源，在独立临时目录写入各自的平台信息，逐包核对版本、平台、脚本执行权限和文件内容。所有目标通过校验后才输出安装包。源清单保留 `platform=all`。构建机使用与自身架构匹配的 `fnpack`。
@@ -180,7 +180,7 @@ python -B fnos_app/build.py --nosign
 2. 站点未连接时，检查代理设置；图片/m3u8 CDN 会自动尝试直连。
 3. 下载失败时，确认 ffmpeg 路径；查看任务“查看日志”里的 ffmpeg 输出。
 4. 遇到端口或网关问题时，确认 `app/ui/config` 的 `gatewayPrefix` 为 `/app/huangguo`，`gatewaySocket` 为 `app.sock`。
-5. 设置保存后界面没变化时，确认应用版本为 0.0.3 正式版并强制刷新页面。
+5. 设置保存后界面没变化时，确认应用版本为 0.0.4 正式版并强制刷新页面。
 6. 输出目录提示未授权时，请按[使用其他下载目录](#使用其他下载目录)刷新授权并检查读写权限。
 
 ## 离线回归测试
@@ -206,7 +206,7 @@ node --test fnos_app/tests/frontend.test.js fnos_app/tests/fn-access.test.js
 - 在 NAS 上启动应用后，使用 stat 检查 app.sock 的属主、属组与权限，分别验证授权账号、未授权账号以及无关本地账号。网关出现 502 时先核对网关进程身份、目录遍历权限和应用日志。
 - 启动及每小时清理图片缓存（30 天、256 MiB）和已移出历史的任务日志（30 天、32 MiB）。当前任务日志约 1 MiB 轮转，保留一份备份，历史内的主日志不受上述清理预算限制。清理仅匹配应用生成的文件名。
 - 管理员从首页点击播放时，默认优先匹配输出目录中带剧集标记的 MP4。已下载列表读取剧集目录中的 cover.jpg、cover.png 等本地封面，仅显示本地可用集，不依赖外站详情。应用在数据目录 personal.sqlite3 中按飞牛用户保存最近观看集数和进度。网关模式使用 X-Trim-Userid 绑定播放授权，普通用户仅能使用在线线路。调试端口只监听回环地址，使用同一个本地管理员身份，请勿对外转发。
-- 在线源仅支持获准域名的 HTTPS HLS，证书异常或未知域名会拒绝播放。播放器使用随包分发的 hls.js 1.6.15，许可证见 app/www/hls.LICENSE。播放接口只接受剧集编号，单个分片上限 16 MiB，最多 3 路并发传输。
+- 在线源仅支持获准域名的 HTTPS HLS，证书异常或未知域名会拒绝播放。播放器使用随包分发的 hls.js 1.6.15，许可证见 app/www/hls.LICENSE。播放接口只接受剧集编号，单个分片上限 16 MiB，同时最多处理 6 路在线播放分片和 12 路本地 MP4 请求。
 
 在任务页可删除单条记录或清空已结束任务。确认后会移除对应日志和重试入口，保留活动任务、已下载文件及下载记录。任务历史由管理员共享。
 

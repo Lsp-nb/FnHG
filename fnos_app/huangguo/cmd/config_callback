@@ -5,7 +5,7 @@ mkdir -p "${TRIM_PKGVAR:-/tmp}" 2>/dev/null || true
 echo "$(date '+%Y-%m-%d %H:%M:%S') config_callback: restarting to apply config" >> "$LOG" 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -f "$SCRIPT_DIR/main" ]; then
+if [ -f "$SCRIPT_DIR/main" ] && bash "$SCRIPT_DIR/main" status >/dev/null 2>&1; then
   bash "$SCRIPT_DIR/main" stop >> "$LOG" 2>&1 || exit 1
   bash "$SCRIPT_DIR/main" start >> "$LOG" 2>&1 || exit 1
 fi

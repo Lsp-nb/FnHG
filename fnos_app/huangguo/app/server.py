@@ -40,7 +40,7 @@ GATEWAY_PREFIX = (os.environ.get("GATEWAY_PREFIX") or "/app/huangguo").rstrip("/
 SOCKET_PATH = os.environ.get("SOCKET_PATH") or ""
 PORT = int(os.environ.get("PORT") or 0)
 WWW_DIR = APP_DIR / "www"
-VERSION = "0.0.4"
+VERSION = "0.0.5"
 VERSION_LABEL = "正式版"
 # Operations open to a signed-in non-administrator. All NAS operations are
 # administrator-only even if the desktop entry is visible to all users.

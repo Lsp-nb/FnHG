@@ -1,9 +1,13 @@
 "use strict";
-function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress) {
+function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress, options = {}) {
   const el = id => document.getElementById(id);
   const post = Number.isInteger(m.postIndex);
+  const preview = options.preview;
+  const retryHint = preview ? "单击重试" : "双击重试";
+  const single = post || !!preview;
   const picker = el("episodes"), hint = el("play-hint");
   const iphone = /iPhone|iPod/.test(navigator.userAgent);
+  if (iphone && preview && typeof InlineMovie !== "undefined") InlineMovie.prepare();
   const limitation = iphone ? (typeof InlineMovie === "undefined" ?
     "播放器未加载，请刷新页面或点右下角全屏。" : InlineMovie.limitation()) : "";
   const inline = iphone && !limitation;
@@ -15,7 +19,9 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   video.controls = false;
   let metadataReady = false;
   let generation = 0, hls, source, lastSave = 0;
-  const controls = mountTransport(video, toggle, () => !!source, save, post);
+  const controls = mountTransport(video, toggle, () => !!source, save, single, preview?.swipe);
+  if (options.muted != null) video.muted = options.muted;
+  const detachPreview = preview?.bind(video);
 
   function toggle() {
     if (!source) return play(ep);
@@ -34,7 +40,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
       if (request !== generation || err.name === "AbortError") return;
       // iOS may require a fresh tap after the asynchronous URL lookup.
       if (err.name === "NotAllowedError") controls.ready();
-      else if (!video.error) notice("播放中断，点按重试", true);
+      else if (!video.error) notice("播放中断，" + retryHint, true);
     });
   }
   const storagePrefix = globalThis.hgStoragePrefix || "";
@@ -45,6 +51,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
     video.defaultPlaybackRate = video.playbackRate = Number(rate.value);
   }
   rate.onchange = () => {
+    controls.stopBoost();
     updateRate();
     try { localStorage.setItem(storagePrefix + "hg.rate", rate.value); } catch {}
   };
@@ -53,12 +60,12 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   const available = m.episodes?.length ? m.episodes : Array.from({length: Math.min(m.total || 1, 5000)}, (_, i) => i+1);
   const eps = [...new Set([...available, ...local])].filter(n => Number.isInteger(n) && n > 0).sort((a,b)=>a-b);
   if (!eps.length) eps.push(1);
-  const resume = m.personal?.resume || {};
+  const resume = preview ? {} : {...options.start, ...m.personal?.resume};
   let saved = post ? (resume.ep === m.postIndex + 1 ? {...resume,ep:1} : {}) : resume;
   let lastProgress = "";
   let ep = eps.includes(startEpisode) ? startEpisode : eps.includes(saved.ep) ? saved.ep : eps[0];
-  const fragment = !post && document.createDocumentFragment ? document.createDocumentFragment() : null;
-  const buttons = post ? [] : eps.map(n => {
+  const fragment = !single && document.createDocumentFragment ? document.createDocumentFragment() : null;
+  const buttons = single ? [] : eps.map(n => {
     const btn = document.createElement("button");
     btn.textContent = String(n).padStart(2,"0");
     btn.title = "第 " + n + " 集" + (local.has(n) ? " · 已下载" : "");
@@ -79,7 +86,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
     if (line.selectedOptions[0]?.disabled) line.value = "auto";
   }
   function mark() {
-    if (post) return;
+    if (single) return;
     const i = eps.indexOf(ep);
     el("local-line").disabled = !local.has(ep);
     el("local-line").textContent = local.has(ep) ? "本地 MP4" : "本地 · 未下载";
@@ -95,6 +102,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
     el("source").textContent = local.has(ep) ? "本地优先" : "在线";
   }
   function save() {
+    if (preview) return;
     if (!source || !metadataReady || !Number.isFinite(video.duration)) return;
     if (!Number.isFinite(video.currentTime) || video.duration <= 0) return;
     saved = {ep, time: video.ended ? 0 : Math.max(0, Math.floor(video.currentTime))};
@@ -138,7 +146,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
     const request = generation;
     ep = n;
     mark();
-    const selected = post ? "auto" : line.value;
+    const selected = single ? (preview && retry ? "main" : "auto") : line.value;
     function start() {
       if (!paused) return beginPlayback();
       hint.hidden = true;
@@ -148,8 +156,8 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
     function fail() {
       if (request !== generation) return;
       const disk = source?.kind === "local";
-      if (!disk && !retry && source?.kind === "hls") {
-        if (!post && source.line === "hevc") line.value = "main";
+      if (!retry && (source?.kind === "hls" || (disk && preview))) {
+        if (!single && source.line === "hevc") line.value = "main";
         return play(ep, true, paused);
       }
       stop();
@@ -161,12 +169,12 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
         : await api("/play",{method:"POST",body:{id:m.id, ep, online:selected === "main" || selected === "hevc", line:selected}});
       if (request !== generation) return release(result);
       source = result;
-      if (!post && result.available) {
+      if (!single && result.available) {
         knownLines.set(ep, result.available);
         updateOptions();
       }
       const url = base + result.path;
-      if (!post) el("source").textContent = result.kind === "local" ? "本地 MP4" :
+      if (!single) el("source").textContent = result.kind === "local" ? "本地 MP4" :
         result.line === "hevc" ? "在线 HEVC" : result.line === "preview" ? "在线预览" : "在线 HLS";
       video.onerror = fail;
       video.onplaying = () => {
@@ -176,7 +184,8 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
       };
       video.onended = () => {
         save();
-        if (!post && next.checked && !document.hidden && !el("next-ep").disabled) play(eps[eps.indexOf(ep)+1]);
+        if (preview && !document.hidden && !document.fullscreenElement && !el("wide-player")) preview.swipe(1);
+        else if (!single && next.checked && !document.hidden && !el("next-ep").disabled) play(eps[eps.indexOf(ep)+1]);
       };
       video.onloadedmetadata = () => {
         if (request !== generation) return;
@@ -191,15 +200,19 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
           await video.open(url, result.kind === "hls");
         } catch (error) {
           if (request !== generation) return;
+          if (preview && !retry && result.kind === "local") return play(ep, true, paused);
           if (result.kind === "hls" && !retry) {
             if ([403, 410].includes(error?.status)) return play(ep, true, paused);
             if (!post && result.line === "hevc") {
-              line.value = "main";
+              if (!preview) line.value = "main";
               return play(ep, true, paused);
             }
           }
-          if (error instanceof InlinePlaybackError) throw error;
-          throw Error("视频加载失败，请点按重试");
+          if (error instanceof InlinePlaybackError) {
+            if (error.status) throw Error(error.message + "，请" + retryHint);
+            throw error;
+          }
+          throw Error("视频加载失败，请" + retryHint);
         }
         if (request !== generation) return;
         start();
@@ -223,7 +236,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
         stop();
         const message = String(err?.message || "");
         notice(!message || /https?:\/\/|\/api\/(hls|media)\//i.test(message)
-          ? "视频加载失败，请点按重试" : message.slice(0,100), true);
+          ? "视频加载失败，请" + retryHint : message.slice(0,100), true);
       }
     }
   }
@@ -233,7 +246,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   };
   video.onpause = save;
   globalThis.addEventListener?.("pagehide", save);
-  if (!post) {
+  if (!single) {
     el("prev-ep").onclick = () => play(eps[eps.indexOf(ep)-1]);
     el("next-ep").onclick = () => play(eps[eps.indexOf(ep)+1]);
     line.onchange = () => play(ep, false, !!source && video.paused && !video.ended);
@@ -244,26 +257,61 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   return () => {
     globalThis.removeEventListener?.("pagehide", save);
     video.ontimeupdate = video.onpause = null;
+    detachPreview?.();
     stop();
     controls.dispose();
     if (inline) video.ctx.suspend().catch(()=>{});
   };
 }
 
-function mountTransport(video, toggle, hasSource, save, post) {
+function mountTransport(video, toggle, hasSource, save, single, swipe) {
   const el = id => document.getElementById(id);
   const stage = el("stage"), surface = el("play-start");
-  const ui = mountArt(video, post, reveal);
+  const ui = mountArt(video, single, reveal);
   const bar = el("inline-bar");
   const seek = el("inline-seek"), note = el("gesture-note"), full = el("inline-full");
   const playButton = el("inline-toggle"), sound = el("sound"), time = el("inline-time");
-  let fade, press, hold, suppressTap, dragging, blocked = false, nativeFull = false;
+  let fade, press, hold, boost, dragging, blocked = false, nativeFull = false;
   const listeners = [];
   let direction, leaveDialog, lastTap, disposed = false;
   function on(target, event, fn) {
     target.addEventListener(event, fn);
     listeners.push(() => target.removeEventListener(event, fn));
   }
+  // The iPhone canvas has no native video element keeping the display awake.
+  let wakeLock, requesting = false, pageHidden = false, retryWakeAt = 0;
+  function needsScreen() {
+    return !disposed && !pageHidden && !document.hidden && hasSource() && !video.paused && !video.ended;
+  }
+  function releaseScreen() {
+    const lock = wakeLock;
+    wakeLock = null;
+    lock?.release().catch(() => {});
+  }
+  async function keepScreen() {
+    if (!needsScreen()) return releaseScreen();
+    if (wakeLock || requesting || !globalThis.navigator?.wakeLock) return;
+    requesting = true;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      wakeLock = lock;
+      lock.addEventListener("release", () => {
+        if (wakeLock === lock) {
+          wakeLock = null;
+          retryWakeAt = Date.now() + 2000;
+        }
+      }, {once:true});
+      if (!needsScreen()) releaseScreen();
+    } catch {
+      // Power saving mode and embedded clients can deny this request.
+      retryWakeAt = Date.now() + 30000;
+    } finally { requesting = false; }
+  }
+  on(video,"playing",keepScreen);
+  on(video,"timeupdate", () => {
+    if (!wakeLock && Date.now() >= retryWakeAt) keepScreen();
+  });
+  on(window,"pageshow", () => { pageHidden = false; keepScreen(); });
   function clock(seconds) {
     const t = Math.floor(seconds || 0);
     const pad = n => String(n).padStart(2,"0");
@@ -301,27 +349,31 @@ function mountTransport(video, toggle, hasSource, save, post) {
       if (lastWidth && lastHeight) {
         stage.style.setProperty("--frame-half", (50 * lastHeight / lastWidth) + "vw");
       }
-      if (lastHeight) stage.classList.toggle("portrait", lastHeight > lastWidth);
+      stage.classList.toggle("portrait", lastWidth > 0 && lastHeight > lastWidth);
+      stage.classList.toggle("landscape", lastHeight > 0 && lastWidth > lastHeight);
     }
+  }
+  function hide() {
+    clearTimeout(fade);
+    stage.classList.add("quiet");
+    ui.show(false);
   }
   function reveal() {
     clearTimeout(fade);
     stage.classList.remove("quiet");
     ui.show(true);
     if (!video.paused && !press && !dragging && !blocked && !direction?.menuOpen && !ui.choosing) {
-      fade = setTimeout(() => {
-        stage.classList.add("quiet");
-        ui.show(false);
-      }, 2700);
+      fade = setTimeout(hide, 2700);
     }
   }
   function state() {
     const paused = video.paused || video.ended;
-    if (paused) cancel();
+    if (paused) { cancel(); stopBoost(); releaseScreen(); }
     stage.classList.toggle("paused", paused);
     for (const button of [surface, playButton]) button.setAttribute("aria-label", paused ? "播放" : "暂停");
 
-    reveal();
+    if (boost || (swipe && !paused && !document.fullscreenElement && !leaveDialog)) hide();
+    else reveal();
   }
   function ready() {
     if (blocked && !nativeFull) return;
@@ -336,14 +388,22 @@ function mountTransport(video, toggle, hasSource, save, post) {
     stage.classList.toggle("paused", !!retry);
     reveal();
   }
+  function stopBoost() {
+    if (!boost) return;
+    stage.classList.remove("boosting");
+    video.playbackRate = boost.original;
+    boost = null;
+  }
+  function showBoost() {
+    el("boost-rate").textContent = video.playbackRate.toFixed(1) + "X";
+    el("boost-action").textContent = boost.locked ? "已锁定 · 上滑解锁" : "下滑锁定";
+    stage.classList.add("boosting");
+  }
   function cancel() {
     clearTimeout(lastTap?.timer);
     lastTap = null;
     clearTimeout(hold);
-    if (press?.boost) {
-      stage.classList.remove("boosting");
-      video.playbackRate = press.rate;
-    }
+    if (!boost?.locked) stopBoost();
     press = dragging = null;
     if (time.dataset.preview) progress();
     note.hidden = true;
@@ -363,39 +423,50 @@ function mountTransport(video, toggle, hasSource, save, post) {
     if (ui.locked || ui.choosing || dragging || !e.isPrimary || e.button !== 0) return;
     const previous = lastTap;
     cancel();
-    // Focus and pointerup reveal the bar before click. Remember the initial state.
-    suppressTap = stage.classList.contains("quiet");
     clearTimeout(fade);
     const rect = surface.getBoundingClientRect();
     const turn = direction?.angle || 0;
     const width = turn ? rect.height : rect.width;
-    const x = along(e, rect, turn);
-    const edge = x < .32 ? -1 : x > .68 ? 1 : 0;
-    const side = e.pointerType === "touch" && hasSource() ? edge : 0;
+    const second = previous && Math.hypot(previous.x - e.clientX, previous.y - e.clientY) < 48;
     press = {id:e.pointerId, x:e.clientX, y:e.clientY, width, turn, time:video.currentTime,
-      side, second:side && previous?.side === side, quiet:suppressTap};
+      second, quiet:stage.classList.contains("quiet")};
     capture(surface, e);
-    if (!hasSource() || video.paused) return;
+    if (!hasSource() || video.paused || boost) return;
     hold = setTimeout(() => {
       if (!press || press.scrub || video.paused || ui.locked || ui.choosing) return;
-      press.boost = suppressTap = true;
-      press.rate = video.playbackRate;
-      video.playbackRate = press.rate >= 2 ? 3 : 2;
-      el("boost-rate").textContent = video.playbackRate.toFixed(1) + "X";
-      stage.classList.add("boosting");
-      reveal();
+      press.boost = true;
+      boost = {original:video.playbackRate, locked:false};
+      video.playbackRate = boost.original >= 2 ? 3 : 2;
+      showBoost();
+      hide();
     }, 400);
   }
   function move(e) {
-    if (!press || press.id !== e.pointerId || press.boost) return;
+    if (!press || press.id !== e.pointerId) return;
     const horizontal = e.clientX - press.x, vertical = e.clientY - press.y;
     const dx = press.turn ? Math.sign(press.turn) * vertical : horizontal;
-    const dy = press.turn ? horizontal : vertical;
+    const dy = press.turn ? -Math.sign(press.turn) * horizontal : vertical;
     if (!press.scrub && Math.max(Math.abs(dx), Math.abs(dy)) < 9) return;
     clearTimeout(hold);
-    suppressTap = true;
-    if (!hasSource() || !Number.isFinite(video.duration) || video.duration <= 0 ||
-        (!press.scrub && Math.abs(dy) > Math.abs(dx))) { cancel(); reveal(); return; }
+    if (press.boost || press.vertical || (!press.scrub && Math.abs(dy) > Math.abs(dx))) {
+      press.vertical = true;
+      if (boost && !boost.locked && dy >= 44) {
+        boost.locked = true;
+        press.x = e.clientX;
+        press.y = e.clientY;
+        showBoost();
+      } else if (boost?.locked && dy <= -44) {
+        stopBoost();
+        press.boost = true;
+      } else if (!boost && !press.boost) {
+        press.step = Math.abs(dy) >= 48 ? -Math.sign(dy) : 0;
+      }
+      return;
+    }
+    if (!hasSource() || !Number.isFinite(video.duration) || video.duration <= 0) {
+      cancel();
+      return;
+    }
     press.scrub = true;
     press.target = Math.min(video.duration, Math.max(0, press.time + dx/press.width*Math.min(120,video.duration)));
     preview(press.target,video.duration);
@@ -406,37 +477,40 @@ function mountTransport(video, toggle, hasSource, save, post) {
   function up(e) {
     if (!press || press.id !== e.pointerId) return;
     // A fast flick may be delivered as just a down and an up.
-    if (!press.scrub && !press.boost) move(e);
+    if (!press.scrub) move(e);
     if (!press) return;
-    if (press.scrub) { video.currentTime = press.target; save(); }
-    else if (press.side && !press.boost && Number.isFinite(video.duration)) {
-      // The first touch wakes hidden controls. A second on the same side
-      // seeks without briefly pausing or starting the video.
-      const {side, second, quiet} = press;
-      cancel();
-      suppressTap = true;
-      if (second) return jump(side * 10);
-      lastTap = {side, timer:setTimeout(() => {
-        lastTap = null;
-        if (!quiet && hasSource()) toggle();
-      }, 280)};
+    const {scrub, target, vertical, step, second, quiet, x, y} = press;
+    const held = press.boost;
+    cancel();
+    if (scrub) {
+      video.currentTime = target;
+      save();
       return reveal();
     }
-    cancel();
-    reveal();
+    if (held || vertical) {
+      if (step && swipe && !leaveDialog && !document.fullscreenElement) swipe(step);
+      else if (!stage.classList.contains("quiet")) reveal();
+      return;
+    }
+    if (swipe || second) return toggle();
+    // Wait for the second tap before moving controls under the user's finger.
+    lastTap = {x, y, timer:setTimeout(() => {
+      lastTap = null;
+      if (quiet) reveal();
+      else hide();
+    }, 280)};
   }
   surface.onpointerdown = down;
   surface.onpointermove = move;
   surface.onpointerup = up;
   surface.onpointercancel = surface.onlostpointercapture = e => {
-    if (press && (!e || press.id === e.pointerId)) { suppressTap = true; cancel(); reveal(); }
+    if (press && (!e || press.id === e.pointerId)) { cancel(); reveal(); }
   };
   surface.oncontextmenu = e => e.preventDefault();
   surface.onclick = e => {
+    e?.stopPropagation?.();
     if (ui.locked) return reveal();
-    if (suppressTap && e?.detail !== 0) { suppressTap = false; return; }
-    if (stage.classList.contains("quiet") && e?.detail !== 0) return reveal();
-    toggle();
+    if (!e || e.detail === 0) toggle(); // Keyboard and assistive technology.
   };
   playButton.onclick = event => {
     // ArtPlayer handles its own icons. The wrapper also accepts keyboard input.
@@ -489,10 +563,11 @@ function mountTransport(video, toggle, hasSource, save, post) {
   on(video,"ended",state);
   on(video,"play",state);
   on(video,"durationchange",progress);
+  on(video,"resize",progress);
   on(video,"waiting", () => stage.classList.toggle("buffering", !video.paused));
   for (const name of ["playing","canplay","pause","error"]) on(video,name,()=>stage.classList.remove("buffering"));
-  on(stage,"pointermove", e => { if (e.pointerType === "mouse") reveal(); });
-  on(stage,"focusin",reveal);
+  on(stage,"pointermove", e => { if (e.pointerType === "mouse" && !press && !lastTap) reveal(); });
+  on(stage,"focusin",e => { if (!press && e?.target !== surface) reveal(); });
   on(stage,"keydown", e => {
     if (ui.choosing && e.key === "Escape") {
       e.preventDefault();
@@ -570,7 +645,6 @@ function mountTransport(video, toggle, hasSource, save, post) {
     reveal();
   });
   function layoutChanged() {
-    if (press) suppressTap = true;
     cancel();
     reveal();
   }
@@ -649,7 +723,9 @@ function mountTransport(video, toggle, hasSource, save, post) {
   });
   function interrupt(event) {
     cancel();
-    if (video.canvas && (event.type === "pagehide" || document.visibilityState === "hidden")) video.pause();
+    if (event.type === "pagehide") pageHidden = true;
+    if ((video.canvas || swipe) && (pageHidden || document.hidden)) video.pause();
+    keepScreen();
     reveal();
     save();
   }
@@ -657,14 +733,17 @@ function mountTransport(video, toggle, hasSource, save, post) {
   on(window,"pagehide",interrupt);
   on(document,"visibilitychange",interrupt);
   function reset() {
+    releaseScreen();
     ui.reset();
     cancel();
     clearTimeout(fade);
-    blocked = nativeFull = suppressTap = video.controls = false;
+    stopBoost();
+    blocked = nativeFull = video.controls = false;
     bar.hidden = true;
-    for (const cls of ["portrait","quiet","buffering","full-only"]) stage.classList.remove(cls);
+    lastWidth = lastHeight = 0;
+    for (const cls of ["portrait","landscape","quiet","buffering","full-only"]) stage.classList.remove(cls);
   }
-  return {ready,progress,message,checkPresentation,fullOnly,reset,dispose() {
+  return {ready,progress,stopBoost,message,checkPresentation,fullOnly,reset,dispose() {
     disposed = true;
     leaveDialog?.();
     for (const remove of listeners) remove();

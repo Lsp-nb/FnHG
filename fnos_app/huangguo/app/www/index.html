@@ -43,13 +43,13 @@
       }, true);
     })();
   </script>
-  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.0.5">
-  <link rel="preload" as="script" href="state.js?v=0.0.5">
-  <link rel="preload" as="script" href="app.js?v=0.0.5">
-  <link rel="stylesheet" href="style.css?v=0.0.5">
-  <link rel="stylesheet" href="browse.css?v=0.0.5">
-  <link rel="stylesheet" href="catalog.css?v=0.0.5">
-  <link rel="stylesheet" href="cinema.css?v=0.0.5">
+  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.1.0">
+  <link rel="preload" as="script" href="state.js?v=0.1.0">
+  <link rel="preload" as="script" href="app.js?v=0.1.0">
+  <link rel="stylesheet" href="style.css?v=0.1.0">
+  <link rel="stylesheet" href="browse.css?v=0.1.0">
+  <link rel="stylesheet" href="catalog.css?v=0.1.0">
+  <link rel="stylesheet" href="cinema.css?v=0.1.0">
 </head>
 <body>
   <svg class="svg-sprite" aria-hidden="true">
@@ -127,14 +127,15 @@
   </svg>
 
   <div class="app-shell">
-    <header class="site-head" id="site-head">
+    <header class="site-head reel-head" id="site-head">
       <div class="topbar">
         <button class="site-brand" id="brand-home" aria-label="飞牛黄果首页">
-          <img src="fruit.svg?v=0.0.5" alt="" width="43" height="43">
+          <img src="fruit.svg?v=0.1.0" alt="" width="43" height="43">
           <span><b>飞牛</b>黄果<small>fnOS Native</small></span>
         </button>
         <nav id="tabs" aria-label="主导航">
-          <button class="tab active" data-tab="search" aria-current="page">首页</button>
+          <button class="tab active" data-tab="reels" aria-current="page">为你推荐</button>
+          <button class="tab" data-tab="search">首页</button>
           <button class="tab" data-tab="module" data-channel="original">黄果原创</button>
           <button class="tab" data-tab="module" data-channel="duanju">AI短剧</button>
           <button class="tab" data-tab="module" data-channel="manju">AI漫剧</button>
@@ -184,6 +185,18 @@
     </nav>
     <main class="content">
       <div class="content-inner">
+        <section class="panel active" id="panel-reels" aria-label="为你推荐">
+          <div id="reel-view">
+            <div class="loading" role="status" id="startup">正在打开飞牛黄果…</div>
+          </div>
+          <button id="reel-setup" hidden>设置下载目录</button>
+          <nav id="reel-nav" aria-label="短剧导航">
+            <button id="reel-refresh" aria-current="page" aria-label="推荐，换一批"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>推荐</button>
+            <button class="go-home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>首页</button>
+            <button id="reel-rank"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>排行</button>
+            <button id="reel-mine"><svg class="icon" aria-hidden="true"><use href="#i-profile"/></svg>我的</button>
+          </nav>
+        </section>
         <section class="panel" id="panel-personal" aria-labelledby="personal-title">
           <div class="member-heading">
             <button id="personal-back" aria-label="返回上一页" title="返回上一页"><svg class="icon"><use href="#i-arrow"/></svg></button>
@@ -227,7 +240,7 @@
             <form id="member-jump"><label>跳至 <input id="member-target" aria-label="页码" type="number" inputmode="numeric" min="1" required> 页</label><button>前往</button></form>
           </nav>
         </section>
-        <section class="panel active" id="panel-search" data-mode="home">
+        <section class="panel" id="panel-search" data-mode="home">
           <div class="panel-head">
             <div>
               <button class="icon-btn" id="browse-back" aria-label="返回首页" hidden><svg class="icon"><use href="#i-arrow"/></svg></button>
@@ -267,17 +280,15 @@
               <div tabindex="0"><span>
                 <span>欢迎使用飞牛黄果，祝你追剧愉快！</span>
                 <span>点右上角人像图标，在「历史记录」里接着看。</span>
-                <span>长按画面可以临时加速，松开就恢复原来的倍速。</span>
-                <span>想跳过片头？在手机上双击画面右侧快进 10 秒，双击左侧就能快退。</span>
+                <span>长按画面加速，下滑锁定倍速，上滑恢复。</span>
+                <span>推荐预览单击播放或暂停。完整播放器单击显隐控件，双击播放或暂停，左右拖动调整进度。</span>
                 <span class="nas-only">下载到 NAS 的剧集可以在「功能菜单」里的「已下载」中找到。</span>
               </span></div>
             </div>
             <div id="tag-strip" hidden><h2>热门标签</h2><div id="hot-tags"></div></div>
             <div id="home-sections"></div>
           </div>
-          <div id="search-results" class="grid">
-            <div class="loading" role="status" id="startup">正在打开飞牛黄果…</div>
-          </div>
+          <div id="search-results" class="grid"></div>
           <nav id="search-pages" class="catalog-pages" aria-label="搜索翻页" hidden></nav>
         </section>
 
@@ -536,17 +547,17 @@
         });
       }
       // Start browsing without waiting for the player bundles or the fnOS SDK.
-      load("state.js?v=0.0.5", () => typeof createPageState === "function")
-        .then(() => load("app.js?v=0.0.5", () => !startup.isConnected))
+      load("state.js?v=0.1.0", () => typeof createPageState === "function")
+        .then(() => load("app.js?v=0.1.0", () => !startup.isConnected))
         .catch(recovery).finally(() => clearTimeout(watchdog));
-      window.hgAccessReady = load("fn-access.js?v=0.0.5", () => !!window.FnAccess).catch(() => {});
+      window.hgAccessReady = load("fn-access.js?v=0.1.0", () => !!window.FnAccess).catch(() => {});
       window.hgPlayerReady = Promise.all([
-        load("inline.js?v=0.0.5", () => typeof InlineMovie === "function"),
-        load("orientation.js?v=0.0.5", () => typeof phoneTurn === "function"),
+        load("inline.js?v=0.1.0", () => typeof InlineMovie === "function"),
+        load("orientation.js?v=0.1.0", () => typeof phoneTurn === "function"),
         load("hls.min.js?v=1.6.15", () => !!window.Hls),
-        load("player.js?v=0.0.5", () => typeof mountPlayer === "function"),
+        load("player.js?v=0.1.0", () => typeof mountPlayer === "function"),
         load("artplayer.min.js?v=5.4.0", () => !!window.Artplayer)
-          .then(() => load("art-bridge.js?v=0.0.5", () => typeof mountArt === "function"))
+          .then(() => load("art-bridge.js?v=0.1.0", () => typeof mountArt === "function"))
       ]).then(() => true, () => false);
     })();
   </script>

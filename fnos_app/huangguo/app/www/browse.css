@@ -150,7 +150,7 @@ body:has(#modal:not(.hidden)) {overflow:hidden}
 #stage button {padding:0;min-height:0;border:0;box-shadow:none;display:grid;place-items:center;color:white;background:transparent;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 #stage button[hidden],#inline-bar[hidden],#gesture-note[hidden] {display:none}
 #stage button svg {width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
-#stage #play-start {position:absolute;inset:0;width:100%;height:100%;border-radius:0;touch-action:pan-y pinch-zoom;cursor:pointer}
+#stage #play-start {position:absolute;inset:0;width:100%;height:100%;border-radius:0;touch-action:pinch-zoom;cursor:pointer}
 #play-start svg {display:none}
 #stage.paused #play-start svg {display:block;box-sizing:border-box;width:54px;height:54px;padding:12px;background:#10101491;border:1px solid #ffffff3b;backdrop-filter:blur(8px);border-radius:50%;box-shadow:0 3px 16px #0002}
 #stage.buffering:not(.paused)::after {content:"";position:absolute;left:calc(50% - 15px);top:calc(50% - 15px);width:26px;height:26px;border:2px solid #ffffff38;border-top-color:#ffd21c;border-radius:50%;animation:load-spin .85s linear infinite;pointer-events:none}

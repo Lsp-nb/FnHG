@@ -14,7 +14,7 @@ class InlineMovie extends EventTarget {
     const status = response.status;
     const message = status === 503 ? "播放连接繁忙" :
       status === 401 || status === 403 || status === 410 ? "播放授权已失效" : "视频分片加载失败";
-    throw Object.assign(new InlinePlaybackError(message + "（HTTP " + status + "），请点按重试"), {status});
+    throw Object.assign(new InlinePlaybackError(message + "（HTTP " + status + "）"), {status});
   }
   static retryDelay(attempt, error) {
     if (error?.name === "AbortError") return null;
@@ -29,12 +29,17 @@ class InlineMovie extends EventTarget {
     if (!window.VideoDecoder || !InlineMovie.context) return "当前系统不支持页内解码，请更新系统或点右下角全屏。";
     return "";
   }
-  static unlock() {
+  static prepare() {
     const Audio = window.AudioContext || window.webkitAudioContext;
-    if (!Audio) return;
+    if (Audio && !InlineMovie.context) {
+      try { InlineMovie.context = new Audio(); } catch { /* Reported by limitation(). */ }
+    }
+  }
+  static unlock() {
+    InlineMovie.prepare();
+    const ctx = InlineMovie.context;
     try {
-      const ctx = InlineMovie.context ||= new Audio();
-      if (ctx.state !== "running") return ctx.resume().catch(()=>{});
+      if (ctx && ctx.state !== "running") return ctx.resume().catch(()=>{});
     } catch { /* open() reports an unavailable context. */ }
   }
   constructor(element) {
@@ -82,6 +87,11 @@ class InlineMovie extends EventTarget {
   get muted() { return !!this.silent; }
   set muted(value) {
     this.silent = value;
+    if (!value && this.ctx?.state !== "running") {
+      // resume() can take several animation frames after the unmute gesture.
+      this.resumeDeadline = performance.now() + 1000;
+      InlineMovie.unlock();
+    }
     if (this.gain) this.gain.gain.value = value ? 0 : this.volume;
     this.notify("volumechange");
   }
@@ -197,8 +207,17 @@ class InlineMovie extends EventTarget {
   }
   tick() {
     if (this.paused) return;
-    if (this.ctx.state !== "running" || document.hidden) return this.pause();
-    const now = this.ctx.currentTime;
+    // Muted previews can run before iOS allows the audio clock to start.
+    if (document.hidden) return this.pause();
+    const silentClock = this.ctx.state !== "running";
+    if (silentClock && !this.muted && !(performance.now() < this.resumeDeadline)) return this.pause();
+    if (!silentClock) this.resumeDeadline = 0;
+    if (silentClock !== this.silentClock) {
+      this.unschedule();
+      this.lastUpdate = 0;
+      this.silentClock = silentClock;
+    }
+    const now = silentClock ? performance.now() / 1000 : this.ctx.currentTime;
     const pictures = this.pictures, sounds = this.sounds;
     const next = this.origin == null ? this.position : (now-this.origin)*this.rate;
     if ((!pictures.length && !this.videoDone) || (!sounds.length && !this.audioDone)) {
@@ -219,7 +238,7 @@ class InlineMovie extends EventTarget {
       if (frame) this.draw(frame);
       while (sounds.length && sounds[0].time + sounds[0].duration <= next) sounds.shift();
       for (const part of sounds) {
-        if (part.time-next > .32*this.rate) break;
+        if (silentClock || part.time-next > .32*this.rate) break;
         if (part.queued) continue;
         const node = this.ctx.createBufferSource();
         node.buffer = part.buffer;
@@ -247,10 +266,10 @@ class InlineMovie extends EventTarget {
   async play() {
     if (!this.ctx || !this.picture || document.hidden) return;
     const id = this.serial;
-    const resume = InlineMovie.unlock();
+    const resume = !this.muted && InlineMovie.unlock();
     if (resume) await Promise.race([resume, new Promise(resolve=>setTimeout(resolve,350))]);
     if (id !== this.serial || document.hidden) return;
-    if (this.ctx.state !== "running") throw new DOMException("Tap to play","NotAllowedError");
+    if (!this.muted && this.ctx.state !== "running") throw new DOMException("Tap to play","NotAllowedError");
     if (!this.paused) return;
     if (this.ended) this.currentTime = 0;
     this.paused = false;

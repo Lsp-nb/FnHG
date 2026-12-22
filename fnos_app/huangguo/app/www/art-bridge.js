@@ -32,7 +32,7 @@ function connectCanvas(movie) {
   return () => bindings.forEach(remove=>remove());
 }
 
-function mountArt(video, post, reveal) {
+function mountArt(video, single, reveal) {
   const el = id => document.getElementById(id);
   const stage = el("stage"), rate = el("play-rate"), drawer = el("art-drawer");
   const lock = el("art-lock"), fit = el("art-fit");
@@ -70,7 +70,7 @@ function mountArt(video, post, reveal) {
   }
   control("speed", 10, rate);
   control("fit", 20, fit);
-  if (!post) {
+  if (!single) {
     control("episodes", 30, el("art-episodes"));
     art.controls.add({
       name:"nextEpisode", position:"left", index:15,
@@ -131,7 +131,7 @@ function mountArt(video, post, reveal) {
     fit.setAttribute("aria-pressed",String(crop));
     reveal();
   };
-  if (!post) el("art-episodes").onclick = () => {
+  if (!single) el("art-episodes").onclick = () => {
     const list = Array.from(el("episodes").children);
     choose("episodes","选集 · 共 " + list.length + " 集",list.map(btn=>({
       text:btn.textContent, current:btn.getAttribute("aria-pressed")==="true",

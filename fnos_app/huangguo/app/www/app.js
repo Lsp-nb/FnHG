@@ -107,6 +107,10 @@
     $(".content").inert = false;
   }
   function showModal(html) {
+    if (state.tab === "reels") {
+      $("#site-head").classList.remove("reel-head");
+      reels.stop();
+    }
     resetPlayer();
     $(".modal-card").classList.remove("reading");
     if (!returnFocus && document.activeElement) returnFocus = document.activeElement;
@@ -117,6 +121,7 @@
   }
 
   function closeModal() {
+    const fromReels = state.tab === "reels" && !$("#modal").classList.contains("hidden");
     const fromRecords = state.tab === "personal" && !$("#modal").classList.contains("hidden");
     resetPlayer();
     state.modalRequest++;
@@ -127,6 +132,14 @@
     returnFocus?.focus?.({preventScroll:true});
     returnFocus = null;
     if (fromRecords) personalPage.load();
+    if (fromReels) {
+      $("#site-head").classList.add("reel-head");
+      // Navigation may close the modal and switch panels in the same event.
+      const request = state.modalRequest;
+      Promise.resolve().then(() => {
+        if (state.tab === "reels" && request === state.modalRequest) reels.resume();
+      });
+    }
   }
 
   function setTab(tab, topic) {
@@ -150,6 +163,8 @@
   }
 
   function updateTabs(tab) {
+    $("#site-head").classList.toggle("reel-head",tab === "reels");
+    if (tab !== "reels") reels.stop();
     $("#personal-button").setAttribute("aria-current",tab === "personal" ? "page" : "false");
     if (tab !== "personal") personalPage.leave();
     $$(".tab").forEach(b => {
@@ -174,6 +189,7 @@
 
   function reloadPanel(tab, topic, manual = false) {
     switch (tab) {
+      case "reels": return reels.open();
       case "search":
         if (state.browseMode === "query") return loadSearch(...state.query);
         return browse(state.browseMode === "disk", manual);
@@ -618,10 +634,10 @@
       paintSelection();
     });
     remove.addEventListener("click",() => eraseItems([...selected],remove));
-    for (const id of ["personal-button","recently-seen","quick-history"]) {
+    for (const id of ["personal-button","reel-mine","recently-seen","quick-history"]) {
       $("#"+id).addEventListener("click", () => {
         if (state.tab !== "personal") previous = {tab:state.tab,scroll:document.documentElement.scrollTop};
-        if (id !== "personal-button") choose("history");
+        if (id === "recently-seen" || id === "quick-history") choose("history");
         setTab("personal");
       });
     }
@@ -1026,6 +1042,7 @@
           if (state.tab === "search" && state.browseMode === "home" && !disposePlayer && !document.documentElement.scrollTop && $("#modal").classList.contains("hidden")) setTab("settings");
         }
       }
+      $("#reel-setup").hidden = !st.setup_storage;
       renderRoutes(st.routes, st.site_error ? "" : st.site);
       const verEl = $("#app-version");
       if (verEl) verEl.textContent = st.version ? "v" + st.version : "";
@@ -1842,6 +1859,7 @@
                   <use href="#boost-triangle" x="10"/>
                 </svg>
                 <span id="boost-rate"></span>
+                <span id="boost-action"></span>
               </span>
               <div id="film-heading"><b>${esc(m.title || "视频")}</b><span id="wide-ep"></span></div>
               <button id="art-lock" type="button" aria-label="锁定控件" aria-pressed="false">
@@ -1859,6 +1877,215 @@
                 <button id="inline-full" type="button" aria-label="全屏"><svg viewBox="0 0 24 24"><path class="expand" d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path class="shrink" d="M4 10h6V4m4 0v6h6m0 4h-6v6m-4 0v-6H4"/></svg></button>
               </div>
             </div>`;
+  }
+
+  function bindReels() {
+    const view = $("#reel-view");
+    $("#reel-refresh").onclick = () => $("#refresh-status").click();
+    $("#reel-rank").onclick = () => ranking("hot");
+    let queue = [], index = -1, page = 1, muted = true;
+    let generation = 0, dispose, start, wheelUntil = 0;
+
+    function stop() {
+      generation++;
+      start = null;
+      dispose?.();
+      dispose = null;
+      view.innerHTML = "";
+    }
+    async function batch(request) {
+      let data;
+      for (const mode of ["random", "hot"]) {
+        try {
+          data = await api("/catalog?key=duanju&page=" + page + "&view=" + mode);
+          if (request !== generation) return;
+          if (data.items?.length) break;
+        } catch (error) {
+          if (request !== generation) return;
+          if (mode === "hot" || [401,403].includes(error.status)) throw error;
+        }
+      }
+      const ids = [...new Set((data.items || []).map(item => Number(item.id))
+        .filter(id => Number.isSafeInteger(id) && id > 0))];
+      if (!ids.length) throw Error("暂无可播放的短剧");
+      page = page < data.pagination?.pages ? page + 1 : 1;
+      const recent = new Set(queue.slice(-40));
+      let fresh = ids.filter(id => !recent.has(id));
+      if (!fresh.length) fresh = ids.filter(id => id !== queue[index]);
+      if (!fresh.length) fresh = ids;
+      for (let i = fresh.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [fresh[i],fresh[j]] = [fresh[j],fresh[i]];
+      }
+      queue.push(...fresh);
+    }
+    function open() {
+      queue = [];
+      index = -1;
+      page = 1;
+      muted = true;
+      return show(0);
+    }
+    function swipe(step) {
+      if (index + step >= 0) return show(index + step);
+    }
+    async function show(target) {
+      stop();
+      const request = generation;
+      renderLoading(view);
+      try {
+        if (target >= queue.length) await batch(request);
+        if (request !== generation) return;
+        index = target;
+        if (index > 100) {
+          queue.splice(0, index - 100);
+          index = 100;
+        }
+        const id = queue[index];
+        const item = await api("/detail?id=" + id);
+        if (await globalThis.hgPlayerReady === false) throw Error("播放器加载失败，请重新打开应用");
+        if (request !== generation) return;
+        render(item);
+        return true;
+      } catch (error) {
+        if (request !== generation) return;
+        view.innerHTML = '<div class="empty" role="alert">' + esc(error.message) +
+          '<div><button id="reel-retry">重新加载</button>' +
+          (index >= 0 ? '<button id="reel-skip">下一部</button>' : '') + '</div></div>';
+        const retryIndex = target >= queue.length ? queue.length : index;
+        $("#reel-retry").onclick = () => show(retryIndex);
+        if (index >= 0) $("#reel-skip").onclick = () => swipe(1);
+        return false;
+      }
+    }
+
+    function render(item) {
+      const total = item.total || item.episodes?.length;
+      const facts = [item.author, ...tagsOf(item).slice(0,2)].filter(Boolean).join(" · ");
+      view.innerHTML = `<canvas id="reel-light" width="16" height="16" aria-hidden="true"></canvas>
+        <div class="reel-stage">${playerMarkup(item)}</div>
+        <div class="reel-info">
+          <button id="reel-expand"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>全屏观看</button>
+          <h2>${esc(item.title)}</h2>
+          <div class="reel-facts"><span>${esc(facts)}</span>
+            ${item.personal?.resume?.ep ? '<small>看过</small>' : ''}
+            ${item.score ? '<strong><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>' + esc(item.score) + '</strong>' : ''}
+          </div>
+          ${item.desc ? '<button id="reel-desc" aria-expanded="false"><span>' + esc(item.desc) + '</span><b>展开</b></button>' : ''}
+        </div>
+        <div class="reel-actions">
+          <button id="reel-mute" aria-label="取消静音">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor"/>
+              <path class="silent" d="m16 10 5 5m0-5-5 5"/><path class="audible" d="M16 9q3 3 0 6m3-9q6 6 0 12"/></svg><span>静音</span>
+          </button>
+          <button id="reel-collect"><svg class="icon" aria-hidden="true"><use href="#i-heart"/></svg><span></span></button>
+          <button id="reel-detail"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.5"/></svg>详情</button>
+        </div>
+        <div class="reel-footer">
+          <button id="reel-watch"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>观看完整作品${total ? '<span>共 ' + esc(total) + ' 集</span>' : ''}<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          <button id="reel-prev" aria-label="上一部"><svg class="icon"><use href="#i-arrow"/></svg></button>
+          <button id="reel-next" aria-label="下一部"><svg class="icon"><use href="#i-arrow"/></svg></button>
+          <input id="reel-progress" type="range" aria-label="预览进度" min="0" max="1" step="0.1" value="0" disabled>
+        </div>`;
+      $("#reel-prev").disabled = index === 0;
+      $("#reel-prev").onclick = () => swipe(-1);
+      $("#reel-next").onclick = () => swipe(1);
+      $("#reel-expand").onclick = () => $("#inline-full").click();
+      $("#reel-detail").onclick = () => openDetail(item.id,false,false,false,null,{muted});
+      $("#reel-watch").onclick = () => {
+        const start = {ep:item.episodes?.[0] || 1, time:$("#screen").currentTime};
+        openDetail(item.id,true,false,false,null,{muted,start});
+      };
+      const desc = $("#reel-desc");
+      if (desc) desc.onclick = () => {
+        const expanded = desc.getAttribute("aria-expanded") !== "true";
+        desc.setAttribute("aria-expanded",String(expanded));
+        $("b",desc).textContent = expanded ? "收起" : "展开";
+      };
+      const collect = $("#reel-collect");
+      let collected = !!item.personal?.collect;
+      function paintCollect() {
+        collect.setAttribute("aria-pressed",String(collected));
+        $("span",collect).textContent = collected ? "已收藏" : "收藏";
+      }
+      paintCollect();
+      collect.onclick = async () => {
+        collect.disabled = true;
+        try {
+          await setReaction("collect",recordInfo(item,"video"),1,!collected);
+          collected = !collected;
+          paintCollect();
+        } catch (e) { toast(e.message,true); }
+        finally { collect.disabled = false; }
+      };
+      dispose = mountPlayer(item,api,API,true,null,null,null,{muted,preview:{swipe,bind:bindPreview}});
+    }
+
+    function bindPreview(video) {
+      const button = $("#reel-mute"), progress = $("#reel-progress");
+      // A tiny, infrequently sampled frame fills the letterbox without a second decoder.
+      const light = $("#reel-light").getContext?.("2d");
+      let lastFrame = -Infinity;
+      function sound() {
+        muted = video.muted;
+        button.setAttribute("aria-pressed",String(muted));
+        button.setAttribute("aria-label",muted ? "取消静音" : "静音");
+        $("span",button).textContent = muted ? "静音" : "有声";
+      }
+      sound();
+      button.onclick = () => {
+        if (video.muted && !video.volume) video.volume = 1;
+        video.muted = !video.muted;
+        sound();
+      };
+      video.addEventListener("volumechange",sound);
+      function updateProgress() {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        progress.disabled = false;
+        progress.max = video.duration;
+        progress.value = video.currentTime;
+        progress.style.setProperty("--played",100 * video.currentTime / video.duration + "%");
+        const canDraw = video.videoWidth > 1 && (video.canvas || video.readyState >= 2);
+        if (light && canDraw && Math.abs(video.currentTime - lastFrame) >= 5) {
+          lastFrame = video.currentTime;
+          light.drawImage(video.canvas || video,0,0,16,16);
+        }
+      }
+      video.addEventListener("timeupdate",updateProgress);
+      progress.oninput = () => { video.currentTime = Number(progress.value); };
+      return () => {
+        video.removeEventListener("timeupdate",updateProgress);
+        video.removeEventListener("volumechange",sound);
+      };
+    }
+
+    view.addEventListener("pointerdown", e => {
+      start = null;
+      if (!e.isPrimary || e.button !== 0 || e.target.closest("button,input,#inline-bar,#art-drawer") || document.fullscreenElement) return;
+      start = e;
+      view.setPointerCapture(e.pointerId);
+    });
+    view.addEventListener("pointerup", e => {
+      if (start?.pointerId !== e.pointerId) return;
+      const dx = e.clientX - start.clientX, dy = e.clientY - start.clientY;
+      start = null;
+      if (Math.abs(dy) > Math.max(48,Math.abs(dx))) swipe(-Math.sign(dy));
+    });
+    view.addEventListener("pointercancel", () => { start = null; });
+    view.addEventListener("wheel", e => {
+      if (e.ctrlKey || !e.deltaY || e.target.closest('#art-drawer,#reel-desc[aria-expanded="true"]') || document.fullscreenElement) return;
+      e.preventDefault();
+      if (Date.now() < wheelUntil || Math.abs(e.deltaY) < 4) return;
+      wheelUntil = Date.now() + 650;
+      swipe(Math.sign(e.deltaY));
+    }, {passive:false});
+    return {open,stop,resume:() => show(Math.max(0,index))};
+  }
+
+  function setReaction(key, record, ep, enabled) {
+    const write = reactionWrite.then(() => personal(key, {...record,ep,enabled}));
+    reactionWrite = write.catch(() => {});
+    return write;
   }
 
   function bindReactions(item, record) {
@@ -1899,9 +2126,7 @@
       const episode = ep, enabled = key === "like" ? !likes.has(ep) : !collected;
       busy = true; paint();
       try {
-        const write = reactionWrite.then(() => personal(key, {...record,ep:episode,enabled}));
-        reactionWrite = write.catch(() => {});
-        await write;
+        await setReaction(key,record,episode,enabled);
         if (key === "collect") collected = enabled;
         else if (enabled) likes.add(episode);
         else likes.delete(episode);
@@ -1914,7 +2139,7 @@
     return n => { ep = n; paint(); };
   }
 
-  async function openDetail(id, autoplay=false, download=false, disk=false, startEpisode) {
+  async function openDetail(id, autoplay=false, download=false, disk=false, startEpisode, options) {
     if (!isAdmin) { disk = false; download = false; }
     if (typeof InlineMovie !== "undefined" && InlineMovie.enabled()) InlineMovie.unlock();
     const request = ++state.modalRequest;
@@ -1969,7 +2194,7 @@
       $(".content").inert = true;
       $("#back-list").addEventListener("click",closeModal);
       $(".modal-card").scrollTop = 0;
-      disposePlayer = mountPlayer(m, api, API, autoplay, bindReactions(m, record), startEpisode, rememberView(record));
+      disposePlayer = mountPlayer(m, api, API, autoplay, bindReactions(m, record), startEpisode, rememberView(record), options);
       if (!isAdmin) {
         $("#local-line").hidden = true;
         $("#play-line").options[0].textContent = "自动选择在线线路";
@@ -2140,7 +2365,7 @@
     try {
       if (action === "later") {
         await api("/storage/dismiss", {method:"POST", body:{}});
-        $("#storage-welcome").hidden = true;
+        $("#storage-welcome").hidden = $("#reel-setup").hidden = true;
         if (state.tab === "settings") setTab("search");
         return;
       }
@@ -2280,6 +2505,7 @@
 
   function bind() {
     bindCatalog();
+    $("#reel-setup").onclick = () => setTab("settings");
     if (isAdmin) bindStorage();
     $$(".tab").forEach((b) => b.addEventListener("click", () => b.dataset.channel ? channel(b.dataset.channel) : setTab(b.dataset.tab)));
     const themeBtn = $("#theme-toggle");
@@ -2375,8 +2601,9 @@
 
   applyTheme(document.documentElement.getAttribute("data-theme") || "light");
   const personalPage = bindPersonal();
+  const reels = bindReels();
   bind();
-  browse(false);
+  reels.open();
   loadResumes();
   $("#disk-btn").addEventListener("click", () => browse(state.browseMode !== "disk"));
   loadStatus();

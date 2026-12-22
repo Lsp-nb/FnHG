@@ -1,7 +1,7 @@
 "use strict";
 function createPageState() {
   return {
-    tab: "search",
+    tab: "reels",
     modulePage: 1,
     topicSlug: "",
     jobsTimer: null,

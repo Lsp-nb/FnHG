@@ -50,12 +50,14 @@ class Element {
   }
 }
 
-function app({mobile = false, FnAccess, pathname = "/hg/", storage} = {}) {
+function app({mobile = false, FnAccess, pathname = "/hg/", storage, mountPlayer} = {}) {
   const document = new Element();
   document.documentElement = new Element();
   document.visibilityState = "visible";
   document.createElement = () => new Element();
   const $ = (id) => document.querySelector("#" + id);
+  $("quick-panel").hidden = true;
+  $("modal").classList.add("hidden");
   const tabs = {};
   for (const [, name] of html.matchAll(/data-tab="(\w+)"/g)) {
     const el = tabs[name] = new Element();
@@ -74,7 +76,7 @@ function app({mobile = false, FnAccess, pathname = "/hg/", storage} = {}) {
   }
   const requests = [], timers = {}, pending = new Map();
   script.runInNewContext({
-    FnAccess,
+    FnAccess, mountPlayer,
     matchMedia(query) { return {matches:mobile && query.includes("max-width")}; },
     localStorage: storage || { getItem: key => key === "hg.watch.42" ? JSON.stringify({ ep: 3, time: 15 }) : null },
     document, location: { pathname }, AbortController, confirm: () => true,
@@ -421,6 +423,49 @@ test("列表未变化时保留节点，任务完成后取到最终日志才停�
   assert.equal(row().querySelector(".job-log-panel").querySelector("pre").textContent, "完成");
 });
 
+test("推荐首屏静音播放，换剧释放旧播放器，返回时重新静音，迟到详情不再起播", async () => {
+  const played = [], stopped = [];
+  const { $, tab, take, requests } = app({mobile:true, mountPlayer(item,api,base,auto,episode,start,progress,options) {
+    assert.equal(auto,true);
+    assert.equal(progress,null);
+    const video = Object.assign(new Element(),{muted:options.muted});
+    options.preview.bind(video);
+    played.push({id:item.id,video});
+    return () => stopped.push(item.id);
+  }});
+  const catalog = "/catalog?key=duanju&page=1&view=random";
+  assert.equal(requests[0].url,"/hg/api" + catalog);
+  await take(catalog)({items:[{id:7},{id:7},{id:8}]});
+  const first = Number(requests.find(r=>r.url.includes("/detail?")).url.split("=")[1]);
+  const second = first === 7 ? 8 : 7;
+  await take("/detail?id="+first)({id:first,title:"<剧名>"});
+  assert.match($("reel-view").innerHTML,/&lt;剧名&gt;/);
+  assert.equal(played[0].video.muted,true);
+  $("reel-mute").onclick();
+  played[0].video.fire("volumechange");
+  $("reel-next").onclick();
+  await take("/detail?id="+second)({id:second});
+  assert.equal(played[1].video.muted,false);
+  $("reel-prev").onclick();
+  const stale = take("/detail?id="+first);
+  tab("search");
+  await stale({id:first});
+  assert.deepEqual(stopped,[first,second]);
+  tab("reels");
+  await take(catalog)({items:[]});
+  await take("/catalog?key=duanju&page=1&view=hot")({items:[{id:9}]});
+  await take("/detail?id=9")({id:9});
+  assert.equal(played.length,3);
+  assert.equal(played[2].video.muted,true);
+  assert.equal(requests.some(r => r.url.endsWith("/personal/view")),false);
+});
+
+function homeApp(options) {
+  const client = app(options);
+  client.tab("search");
+  return client;
+}
+
 function homeData(items, extra = {}) {
   return {source:"site", featured:items, tags:[], sections:[{title:"最新更新", kind:"video", target:"latest", items}], ...extra};
 }
@@ -429,9 +474,9 @@ function firstGrid($) {
   return $("home-sections").children[0].children[1];
 }
 
-test("设置只显示版本号，升级后停留在首页，新安装仍可引导选择目录", async () => {
+test("设置只显示版本号，进入首页后新安装仍可引导选择目录", async () => {
   for (const guided of [false, true]) {
-    const { $, take, requests } = app();
+    const { $, take, requests } = homeApp();
     $("modal").classList.add("hidden");
     await take("/home")(homeData([{id:1, title:"首页推荐"}]));
     await take("/status")({version:"0.0.3", version_label:"正式版", is_admin:true, setup_storage:guided});
@@ -457,7 +502,7 @@ function mockFeatureImage($) {
 }
 
 test("轮播图出错后只重试该图，保留签名，可切换到备用封面", async () => {
-  const { $, take, advance, requests } = app({mobile:true});
+  const { $, take, advance, requests } = homeApp({mobile:true});
   const img = mockFeatureImage($);
   img.dataset.backup = "/hg/api/image?url=cover";
   const original = img.src;
@@ -478,7 +523,7 @@ test("轮播图出错后只重试该图，保留签名，可切换到备用封�
 
 test("失败图片重试次数有限，已移除的轮播图不再请求", async () => {
   for (const removed of [false,true]) {
-    const { $, take, advance } = app();
+    const { $, take, advance } = homeApp();
     const img = mockFeatureImage($);
     const original = img.src;
     await take("/home")(homeData([{id:1,cover:"photo?auth_key=123"}]));
@@ -503,8 +548,8 @@ test("失败图片重试次数有限，已移除的轮播图不再请求", async
 test("重开首页立即显示缓存，更新只替换一次，拒绝访问清空缓存", async () => {
   const kv = new Map();
   const storage = {getItem:k=>kv.get(k),setItem:(k,v)=>kv.set(k,v),removeItem:k=>kv.delete(k)};
-  await app({storage}).take("/home")(homeData([{id:1,title:"缓存"}],{tags:["旧"]}));
-  const { $,take } = app({storage});
+  await homeApp({storage}).take("/home")(homeData([{id:1,title:"缓存"}],{tags:["旧"]}));
+  const { $,take } = homeApp({storage});
   assert.equal($("feature-title").textContent,"缓存");
   await new Promise(setImmediate);
   await take("/home")(homeData([{id:2,title:"最新"}],{tags:["新"]}));
@@ -519,7 +564,7 @@ test("重开首页立即显示缓存，更新只替换一次，拒绝访问清�
 });
 
 test("首页保留站点顺序和续播集数，已下载使用单独的列表", async () => {
-  const { $, take, requests } = app();
+  const { $, take, requests } = homeApp();
   await new Promise(setImmediate);
   await take("/personal/resumes")([{id:42,ep:3,time:15}]);
   await take("/home")(homeData([{id:42, title:"示例", ep_count:6}, {id:43,heat:9000}]));
@@ -538,7 +583,7 @@ test("首页保留站点顺序和续播集数，已下载使用单独的列表",
 });
 
 test("轮播完整保留站点选择，搜索与下载列表隐藏轮播", async () => {
-  const { $, take } = app();
+  const { $, take } = homeApp();
   const picks = Array.from({length:6}, (_, id) => ({id,title:"剧集" + id}));
   await take("/home")(homeData(picks));
   assert.equal($("feature-title").textContent,"剧集0");
@@ -559,7 +604,7 @@ test("轮播完整保留站点选择，搜索与下载列表隐藏轮播", async
 });
 
 test("切页时中断的首页请求返回后可以重新加载", async () => {
-  const { $, take, tab } = app();
+  const { $, take, tab } = homeApp();
   const stale = take("/home");
   tab("jobs");
   tab("search");
@@ -686,6 +731,93 @@ test("方向授权在退出后返回，不再恢复监听或改变播放器", as
 // Isolate the transport from the browser-only ArtPlayer DOM in these unit tests.
 const mountArt = () => ({
   show(){}, reset(){}, destroy(){}, preview(){}
+});
+
+test("播放器按实际画幅区分横竖视频，重载同尺寸视频后恢复布局", () => {
+  const document = new Element(), window = new Element();
+  document.getElementById = id => document.querySelector(id);
+  const stage = document.getElementById("stage");
+  stage.style.setProperty = () => {};
+  const video = Object.assign(new Element(),{paused:true});
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document,window,mountArt,setTimeout,clearTimeout});
+  const controls = mount(video,()=>{},()=>true,()=>{},true);
+  for (const [width,height] of [[1920,1080],[1080,1920],[1080,1080],[1280,720]]) {
+    Object.assign(video,{videoWidth:width,videoHeight:height});
+    video.fire("resize");
+    assert.equal(stage.classList.contains("landscape"),width > height);
+    assert.equal(stage.classList.contains("portrait"),width < height);
+  }
+  controls.reset();
+  assert.equal(stage.classList.contains("landscape"),false);
+  controls.progress();
+  assert.equal(stage.classList.contains("landscape"),true);
+  controls.dispose();
+});
+
+test("推荐预览单击立即切换播放，滑动换剧和长按加速不会误触暂停", () => {
+  const document = new Element(), window = new Element();
+  document.getElementById = id => document.querySelector(id);
+  const surface = document.getElementById("play-start");
+  surface.getBoundingClientRect = () => ({left:0, width:320});
+  const video = Object.assign(new Element(), {paused:false, playbackRate:1});
+  let toggles = 0, hold;
+  const steps = [];
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document,window,mountArt,clearTimeout,setTimeout(fn,ms) { if (ms === 400) hold = fn; }});
+  const controls = mount(video, () => toggles++, () => true, () => {}, true, step => steps.push(step));
+  const touch = {isPrimary:true, button:0, pointerId:1, clientX:160, clientY:280};
+  for (const expected of [1,2]) {
+    surface.onpointerdown(touch);
+    surface.onpointerup(touch);
+    surface.onclick({detail:1});
+    assert.equal(toggles,expected);
+  }
+  surface.onpointerdown(touch);
+  surface.onpointerup({...touch,clientY:170});
+  assert.deepEqual(steps,[1]);
+  surface.onpointerdown(touch);
+  hold();
+  assert.equal(video.playbackRate,2);
+  surface.onpointerup(touch);
+  assert.equal(video.playbackRate,1);
+  assert.equal(toggles,2);
+  controls.dispose();
+});
+
+test("仅前台播放期间保持屏幕常亮，退出后释放尚在申请的锁", async () => {
+  const document = new Element(), window = new Element();
+  document.getElementById = id => document.querySelector(id);
+  let grants = [], released = 0;
+  const navigator = {wakeLock:{request(kind) {
+    assert.equal(kind,"screen");
+    return new Promise(resolve => grants.push(() => resolve(Object.assign(new EventTarget(),{
+      async release() { released++; }
+    }))));
+  }}};
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document,window,mountArt,navigator,setTimeout,clearTimeout});
+  const video = Object.assign(new EventTarget(),{paused:false});
+  const controls = mount(video,()=>{},()=>true,()=>{},false);
+  const grant = async () => { grants.shift()(); await new Promise(setImmediate); };
+  video.dispatchEvent(new Event("playing"));
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(grants.length,1);
+  await grant();
+  document.hidden = true;
+  document.fire("visibilitychange");
+  assert.equal(released,1);
+  document.hidden = false;
+  document.fire("visibilitychange");
+  await grant();
+  video.paused = true;
+  video.dispatchEvent(new Event("pause"));
+  assert.equal(released,2);
+  video.paused = false;
+  video.dispatchEvent(new Event("playing"));
+  controls.dispose();
+  await grant();
+  assert.equal(released,3);
 });
 
 test("系统全屏受限时保留播放器，退出和销毁后视频仍在标题下方", async () => {
@@ -827,7 +959,7 @@ test("iPhone 取片时会话过期只重新获取一次，失败提示不泄露�
   dispose();
 });
 
-test("播放不主动全屏，点按暂停，长按临时加速，强制全屏仅退出一次", async () => {
+test("单击显隐控件、双击播放暂停、长按下滑锁定和上滑解锁，强制全屏仅退出一次", async () => {
   const document = new Element();
   const el = id => document.querySelector(id);
   document.getElementById = el;
@@ -837,7 +969,7 @@ test("播放不主动全屏，点按暂停，长按临时加速，强制全屏�
   el("inline-seek").style.setProperty = () => {};
   const video = el("screen"), surface = el("play-start");
   surface.getBoundingClientRect = () => ({left: 0, width: 300});
-  let calls = 0, exits = 0, enter = 0, hold;
+  let calls = 0, exits = 0, enter = 0, hold, singleTap;
   Object.assign(video, {
     paused: true, duration: 120, currentTime: 0, ctx:{suspend:async()=>{}},
     open: async()=>{}, clear() {},
@@ -847,7 +979,7 @@ test("播放不主动全屏，点按暂停，长按临时加速，强制全屏�
   });
   const mount = vm.runInNewContext(readFileSync(join(www, "player.js"), "utf8") + "\nmountPlayer",
     {document, mountArt, InlineMovie: class {static limitation() {return "";} constructor() {return video;}}, window: {addEventListener(){}, removeEventListener(){}},
-     setTimeout(fn, ms) { if (ms === 400) hold = fn; if (ms === 2700) fade = fn; }, clearTimeout() {},
+     setTimeout(fn, ms) { if (ms === 400) hold = fn; if (ms === 280) singleTap = fn; if (ms === 2700) fade = fn; }, clearTimeout() {},
      Audio: class { constructor() { throw Error("unexpected second stream"); } },
      navigator: {userAgent: "iPhone"}});
   let fade;
@@ -869,17 +1001,19 @@ test("播放不主动全屏，点按暂停，长按临时加速，强制全屏�
     fade();
     assert.ok(stage.classList.contains("quiet"));
     surface.onpointerdown({...touch, clientX});
-    stage.events.focusin();
+    stage.events.focusin({target:surface});
     surface.onpointerup({...touch, clientX});
     surface.onclick({detail:1});
+    singleTap();
     assert.equal(stage.classList.contains("quiet"), false);
     assert.equal(video.paused, false);
   }
   surface.onpointerdown(touch);
   surface.onpointerup(touch);
   surface.onclick({detail:1});
-  assert.equal(video.paused, true);
-  surface.onclick();
+  singleTap();
+  assert.equal(stage.classList.contains("quiet"),true);
+  assert.equal(video.paused,false);
   video.playbackRate = 1.25;
   surface.onpointerdown(touch);
   hold();
@@ -894,6 +1028,16 @@ test("播放不主动全屏，点按暂停，长按临时加速，强制全屏�
   assert.equal(video.playbackRate, 1.25);
   assert.equal(stage.classList.contains("boosting"), false);
   const center = {...touch, pointerType:"touch", clientX:150};
+  surface.onpointerdown(center);
+  hold();
+  surface.onpointermove({...center,clientY:150});
+  surface.onpointerup({...center,clientY:150});
+  assert.equal(video.playbackRate,2);
+  assert.match(el("boost-action").textContent,/上滑解锁/);
+  surface.onpointerdown(center);
+  surface.onpointerup({...center,clientY:25});
+  assert.equal(video.playbackRate,1.25);
+  assert.equal(stage.classList.contains("boosting"),false);
   for (const original of [0.75, 1.25, 2, 2.5, 3]) {
     video.playbackRate = original;
     surface.onpointerdown(center);
@@ -925,16 +1069,18 @@ test("播放不主动全屏，点按暂停，长按临时加速，强制全屏�
   surface.onpointerup(touch);
   assert.equal(video.currentTime, 0);
   assert.equal(enter, 0);
-  for (const [clientX,expected] of [[280,10],[20,0]]) {
+  for (const clientX of [280,150,20]) {
     fade();
     const tap = {...touch, pointerType:"touch",clientX};
-    for (let i=0; i<2; i++) {
-      surface.onpointerdown(tap);
-      surface.onpointerup(tap);
-      surface.onclick({detail:1});
-      assert.equal(video.paused,false);
+    for (const paused of [true,false]) {
+      for (let i=0; i<2; i++) {
+        surface.onpointerdown(tap);
+        surface.onpointerup(tap);
+        surface.onclick({detail:1});
+      }
+      assert.equal(video.paused,paused);
+      assert.equal(video.currentTime,0);
     }
-    assert.equal(video.currentTime, expected);
   }
   const key = key => el("stage").events.keydown({key,target:surface,preventDefault(){}});
   key("l");
@@ -1040,7 +1186,7 @@ test("iPhone 独立播放器在页面绘制，清理时停止音频并回收缓�
 });
 
 test("官网首页没有轮播时直接展示栏目，标签可以发起搜索", async () => {
-  const { $, take } = app();
+  const { $, take } = homeApp();
   await take("/home")(homeData([{id:4}], {featured:[],tags:["旅行"]}));
   assert.equal($("spotlight").hidden,true);
   assert.equal(firstGrid($).children[0].dataset.series,4);
@@ -1051,7 +1197,7 @@ test("官网首页没有轮播时直接展示栏目，标签可以发起搜索",
 });
 
 test("备用列表先显示新剧，迟到的补充栏目不会覆盖搜索结果", async () => {
-  const { $, take } = app();
+  const { $, take } = homeApp();
   await take("/home")(homeData([{id:1,title:"新剧",tags:["都市"]}], {source:"catalog"}));
   assert.equal(firstGrid($).children[0].dataset.series,1);
   $("hot-tags").children[0].onclick();
@@ -1079,7 +1225,7 @@ test("悬浮按钮由各栏目共享，个人页可返回已下载", async () =>
 });
 
 test("index.html 入口首次连接失败或首页为空时自动恢复", async () => {
-  const { $, take, advance } = app({pathname:"/hg/index.html"});
+  const { $, take, advance } = homeApp({pathname:"/hg/index.html"});
   await take("/home")(null,"网关启动中",503);
   assert.match($("search-results").innerHTML,/自动重试/);
   await advance(750);
@@ -1091,7 +1237,7 @@ test("index.html 入口首次连接失败或首页为空时自动恢复", async 
 });
 
 test("自动重试有次数上限，恢复可见时只重新请求失败的首页", async () => {
-  const { $, take, advance, requests, document } = app();
+  const { $, take, advance, requests, document } = homeApp();
   for (const delay of [750,10250,10250]) {
     await take("/home")(null,"未连通",400);
     await advance(delay);
@@ -1106,7 +1252,7 @@ test("自动重试有次数上限，恢复可见时只重新请求失败的首�
 
 test("离开首页、手动刷新或无权限时取消自动重试", async () => {
   for (const action of ["leave","refresh","forbidden"]) {
-    const { $, take, advance, requests, tab } = app();
+    const { $, take, advance, requests, tab } = homeApp();
     await take("/home")(null,"失败",action === "forbidden" ? 403 : 502);
     if (action === "leave") tab("topics");
     if (action === "refresh") {
@@ -1151,7 +1297,7 @@ test("1.2.1202 未提供实时查询凭据时可选择目录，保留未同步�
 });
 
 test("手动刷新等待首页分区，失败时提示，已下载重新扫描且保留输入", async () => {
-  const { $, take } = app();
+  const { $, take } = homeApp();
   await take("/home")(homeData([{id:2}]));
   const button = $("refresh-status");
   button.fire();
@@ -1189,7 +1335,7 @@ test("刷新停留在当前专题，切换页面后忽略旧请求", async () =>
 });
 
 test("官网首页按设备选轮播，滑动后不误开详情，方向键可以切回", async () => {
-  const phone = app({mobile:true}), pc = app();
+  const phone = homeApp({mobile:true}), pc = homeApp();
   const picks = [{id:1,title:"桌面",banner:"wide.jpg"},{id:2,title:"下一部"}];
   const data = homeData(picks,{mobile_featured:[{id:3,title:"手机",mobile_banner:"phone.jpg"},picks[0]]});
   await pc.take("/home")(data);
@@ -1207,7 +1353,7 @@ test("官网首页按设备选轮播，滑动后不误开详情，方向键可�
 });
 
 test("新片和热播角标遵循卡片本身，保留热度与设备范围", async () => {
-  const { $, take } = app();
+  const { $, take } = homeApp();
   await take("/home")(homeData([{id:8,title:"星空",is_new:false,is_original:true,is_hot:true,
     visibility:"desktop",heat_label:"23.4w",tags:["旅行","风景"]}]));
   const card = firstGrid($).children[0];
@@ -1219,7 +1365,7 @@ test("新片和热播角标遵循卡片本身，保留热度与设备范围", as
 });
 
 test("站点标签、更多推荐和全部上新打开各自的栏目", async () => {
-  const { $, take, tab } = app();
+  const { $, take, tab } = homeApp();
   const items = [{id:1,title:"片名"}];
   await take("/home")(homeData(items,{tags:["旅行"],tag_slugs:{"旅行":"trip"},
     sections:[{kind:"video",title:"精选推荐",target:"recommend",items},

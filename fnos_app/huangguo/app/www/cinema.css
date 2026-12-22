@@ -15,6 +15,8 @@
   font:600 16px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums
 }
 #boost-hint svg {width:1em;height:.6em}
+#boost-action {font-size:12px;white-space:nowrap;color:#ffdf66}
+#stage.boosting #boost-hint {padding-inline:14px;white-space:nowrap}
 #stage.boosting #film-heading {visibility:hidden}
 :is(#wide-player #stage,#stage:fullscreen).boosting #boost-hint {font-size:18px}
 @keyframes boost-pulse {
@@ -26,6 +28,7 @@
   #stage.boosting #boost-hint use:first-of-type {animation-delay:-.34s}
 }
 #stage #play-start {z-index:47}
+#stage.quiet #play-start svg {display:none}
 #stage #play-hint {z-index:45;isolation:isolate}
 #stage #screen {object-fit:contain}
 #stage.crop #screen {object-fit:cover}

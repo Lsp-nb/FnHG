@@ -244,6 +244,17 @@ class DesktopAccessTests(unittest.TestCase):
         h.api_get('/api/personal/history', {})
         h.state.personal.listing.assert_called_once_with('204','history',1,'')
 
+    def test_open_only_requests_the_fixed_check_for_logged_in_users(self):
+        h = self.handler
+        h.api_post("/api/open", {"action": "reconnect"})
+        h.state.routes.on_open.assert_called_once_with()
+        h.state.routes.launch.assert_not_called()
+        h.send_json.assert_called_once_with({"ok": True, "data": True})
+        del h.headers["X-Trim-Userid"]
+        h.api_post("/api/open", {})
+        self.assertEqual(h.send_json.call_args.args[1], 403)
+        h.state.routes.on_open.assert_called_once()
+
     def test_viewer_cannot_manage_nas(self):
         h = self.handler
         for endpoint in ('storage','settings','jobs','jobs/a','downloaded','local-cover','records','media/a','library'):
@@ -965,6 +976,80 @@ class RouteTests(unittest.TestCase):
             now.return_value = 311
             self.routes.recover()
             self.assertEqual(thread.call_count, 2)
+
+    def test_open_refreshes_then_probes_selected_site_and_merges_concurrent_opens(self):
+        r = self.routes
+        r.discover = Mock(return_value=routes.SEEDS)
+        r.measure = {routes.SEEDS[0]: 410, routes.SEEDS[1]: 50}.get
+        self.state.get_client.return_value = self.state.client
+        self.state.use_site.side_effect = lambda url, base: setattr(self.state.client, "base", url)
+        seen = []
+        r.test_video = lambda site: seen.append(site.base)
+        # Run each queued worker explicitly so we can open during both stages.
+        with patch.object(routes.threading, "Thread") as thread, patch.object(routes, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.map.side_effect = map
+            r.on_open()
+            r.on_open()
+            self.assertEqual(r.busy, "refresh")
+            r.run("refresh")
+            self.assertEqual(r.busy, "video")
+            r.on_open()
+            r.run("video")
+            self.assertEqual(seen, [routes.SEEDS[1]])
+            self.assertTrue(r.status()["video"]["ok"])
+            self.assertFalse(r.busy)
+            r.on_open()
+            self.assertEqual([c.kwargs["args"][0] for c in thread.call_args_list], ["refresh", "video", "refresh"])
+
+    def test_open_joins_maintenance_refresh_and_keeps_warning_when_using_cached_site(self):
+        r = self.routes
+        r.discover = Mock(side_effect=routes.HGCoreError("offline"))
+        r.measure = lambda url: 40
+        self.state.get_client.return_value = self.state.client
+        r.test_video = Mock(side_effect=routes.HGCoreError("分片无效"))
+        with patch.object(routes.threading, "Thread") as thread, patch.object(routes, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.map.side_effect = map
+            r.launch("refresh")
+            r.on_open()
+            r.run("refresh")
+            r.run("video")
+            self.assertEqual(thread.call_count, 2)
+            self.assertIn("沿用缓存", r.warning)
+            self.assertEqual(r.status()["video"]["text"], "分片无效")
+            self.assertFalse(r.opening)
+            self.assertFalse(r.busy)
+
+    def test_open_queues_after_manual_work_and_follows_new_settings(self):
+        r = self.routes
+        r.discover = Mock(return_value=routes.SEEDS)
+        r.measure = lambda url: 40
+        r.test_video = Mock()
+        with patch.object(routes.threading, "Thread") as thread, patch.object(routes, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.map.side_effect = map
+            r.launch("reconnect")
+            r.on_open()
+            r.launch("speed", queue=True)
+            r.run("reconnect")
+            self.assertEqual(r.busy, "refresh")
+            r.launch("speed", queue=True)
+            r.run("refresh")
+            self.assertEqual(r.busy, "speed")
+            r.run("speed")
+            self.assertEqual(r.busy, "video")
+            r.run("video")
+            self.assertEqual(thread.call_count, 4)
+            r.test_video.assert_called_once()
+            self.assertFalse(r.busy)
+
+    def test_video_http_error_reports_status_without_signed_url_and_releases_slot(self):
+        self.state.get_client.return_value = self.state.client
+        error = routes.HTTPError("https://example.org/media?secret", 403, "Forbidden", {}, None)
+        self.routes.test_video = Mock(side_effect=error)
+        self.routes.run("video")
+        video = self.routes.status()["video"]
+        self.assertFalse(video["ok"])
+        self.assertEqual(video["text"], "视频源请求失败（HTTP 403）")
+        self.state.playback.slots.release.assert_called_once()
 
     def test_video_status_belongs_to_site(self):
         self.state.get_client.return_value = self.state.client

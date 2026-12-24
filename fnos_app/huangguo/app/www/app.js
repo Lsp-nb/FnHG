@@ -1002,7 +1002,8 @@
     const label = {reconnect:"正在重新连接站点",refresh:"正在获取线路并测速",speed:"正在测速",video:"正在检测视频分片"};
     routeRows = routes.sites || [];
     $("#route-current").textContent = "当前站点　" + (site || "尚未连接");
-    const result = video?.at ? video.text + " · " + new Date(video.at * 1000).toLocaleTimeString() : "尚未检测";
+    const result = busy === "video" ? "正在检测…" :
+      video?.at ? video.text + " · " + new Date(video.at * 1000).toLocaleTimeString() : "尚未检测";
     $("#route-video").textContent = "视频源　" + result;
     $("#route-note").textContent = busy ? label[busy] + "…" : warning ||
       (checked ? "上次测速　" + new Date(checked * 1000).toLocaleString() : "尚未测速");
@@ -1026,6 +1027,20 @@
       await api("/routes", {method:"POST",body:{action}});
       loadStatus();
     } catch (e) { toast(e.message, true); loadStatus(); }
+  }
+
+  // A restored WebView may become visible without reloading the document.
+  let opened = false;
+  async function checkOnOpen() {
+    if (opened || document.visibilityState === "hidden") return;
+    opened = true;
+    try {
+      await api("/open", {method:"POST",body:{},timeout:10000});
+      if (isAdmin && state.tab === "settings") loadStatus();
+    } catch {
+      // Allow a later online event to retry without blocking the first video.
+      opened = false;
+    }
   }
 
   async function loadStatus() {
@@ -2579,8 +2594,13 @@
       closeQuick(); closeSearch(); expandChannels(false);
       refreshCurrent();
     });
-    globalThis.addEventListener?.("online", recoverHome);
-    document.addEventListener("visibilitychange", recoverHome);
+    globalThis.addEventListener?.("online", () => { recoverHome(); checkOnOpen(); });
+    globalThis.addEventListener?.("pagehide", () => { opened = false; });
+    globalThis.addEventListener?.("pageshow", checkOnOpen);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") opened = false;
+      else { recoverHome(); checkOnOpen(); }
+    });
     const form = $("#settings-form");
     $("#route-select").addEventListener("change", e => {
       const input = form.elements.base;
@@ -2616,6 +2636,7 @@
   const reels = bindReels();
   bind();
   reels.open();
+  checkOnOpen();
   loadResumes();
   $("#disk-btn").addEventListener("click", () => browse(state.browseMode !== "disk"));
   loadStatus();

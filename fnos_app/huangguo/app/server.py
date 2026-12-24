@@ -41,7 +41,7 @@ GATEWAY_PREFIX = (os.environ.get("GATEWAY_PREFIX") or "/app/huangguo").rstrip("/
 SOCKET_PATH = os.environ.get("SOCKET_PATH") or ""
 PORT = int(os.environ.get("PORT") or 0)
 WWW_DIR = APP_DIR / "www"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 VERSION_LABEL = "正式版"
 # Operations open to a signed-in non-administrator. All NAS operations are
 # administrator-only even if the desktop entry is visible to all users.
@@ -692,6 +692,13 @@ class AppHandler(BaseHTTPRequestHandler):
     def api_post(self, path, body):
         state = self.state
         try:
+            if path == "/api/open":
+                if not self.viewer() or self.headers.get_content_type() != "application/json":
+                    return self.send_json({"ok": False, "error": "需要飞牛网关登录"}, 403)
+                # Every viewer may start the fixed check, without access to route
+                # settings, site addresses or administrative actions.
+                state.routes.on_open()
+                return self.send_json({"ok": True, "data": True})
             if path.startswith('/api/personal/'):
                 data = state.personal.change(self.viewer(), path.removeprefix('/api/personal/'), body)
                 return self.send_json({'ok': True, 'data': data})

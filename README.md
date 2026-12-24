@@ -4,7 +4,7 @@
 <h1 align="center">飞牛黄果</h1>
 <p align="center">飞牛 NAS 上的短剧应用，支持在线播放、下载到本地和跨设备续播。</p>
 <p align="center">
-  <strong>v0.1.3 正式版</strong> · fnOS 1.1.3100+ · ArtPlayer · <a href="LICENSE">MIT</a>
+  <strong>v0.1.4 正式版</strong> · fnOS 1.1.3100+ · ArtPlayer · <a href="LICENSE">MIT</a>
 </p>
 <p align="center">
   <a href="https://github.com/Lsp-nb/FnHG/releases"><strong>下载与发布说明</strong></a> ·
@@ -40,8 +40,8 @@
 
 | NAS 处理器 | 系统显示的架构 | 选择的安装包 |
 | --- | --- | --- |
-| Intel、AMD 64 位 | `x86_64` 或 `amd64` | `huangguo-0.1.3-x86_64.fpk` |
-| ARM 64 位 | `aarch64` 或 `arm64` | `huangguo-0.1.3-arm64.fpk` |
+| Intel、AMD 64 位 | `x86_64` 或 `amd64` | `huangguo-0.1.4-x86_64.fpk` |
+| ARM 64 位 | `aarch64` 或 `arm64` | `huangguo-0.1.4-arm64.fpk` |
 
 1. 打开 [Releases](https://github.com/Lsp-nb/FnHG/releases)，在 **Assets** 中下载对应架构的一个 `.fpk` 和同名的 `.fpk.sha256`。若只有 **Source code**，可按[构建说明](fnos_app/README.md#构建与安装)生成 FPK。源码 ZIP 无法直接安装。
 2. 核对安装包的 SHA-256 后，打开飞牛 **应用中心 → 手动安装**，选择 `.fpk` 文件。同一台 NAS 只需安装一个架构的版本。
@@ -84,6 +84,7 @@ iPhone 全屏后如未跟随手机横放，可以在 **旋转** 菜单中手动�
 
 ## 浏览与播放记录
 
+- **站点线路**　打开应用或从后台返回时，NAS 会在后台刷新线路、测速并检测视频。管理员可在 **设置 → 站点线路** 查看结果和检测时间。
 - **刷新**　手机推荐页点底部的 **推荐** 换一批，其他栏目点顶栏的圆形箭头刷新。首页首次连接失败时会自动重试，若仍未连通，可点 **重新加载** 或检查站点线路和代理。
 - **快捷操作**　各栏目右下角都有 **最近浏览** 和 **回到顶部**。打开播放器后会自动隐藏，退出播放后恢复。
 - **历史记录**　点 **最近浏览** 直接查看历史，或点右上角的人像进入 **我的记录**。每页显示 20 条，可按标题搜索、跳页和批量移除。删除历史会同时清除对应的续播进度，保留喜欢、收藏和已下载文件。

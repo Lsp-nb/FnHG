@@ -103,6 +103,27 @@ function app({mobile = false, FnAccess, pathname = "/hg/", storage, mountPlayer}
   return { $, form, take, requests, sections, advance, document, tab: (name) => tabs[name].fire(), tick: timers[3000] };
 }
 
+test("每次打开和从后台返回只启动一轮线路及视频检测，首屏无需等待", async () => {
+  const {document,requests,take,tab} = app({mobile:true});
+  const checks = () => requests.filter(r=>r.url.endsWith("/open"));
+  assert.equal(checks().length,1);
+  assert.equal(checks()[0].body,"{}");
+  assert.ok(requests.some(r=>r.url.endsWith("/status")));
+  await take("/open","POST")(true);
+  tab("settings");
+  document.fire("visibilitychange");
+  assert.equal(checks().length,0);
+  document.visibilityState = "hidden";
+  document.fire("visibilitychange");
+  assert.equal(checks().length,0);
+  document.visibilityState = "visible";
+  document.fire("visibilitychange");
+  document.fire("visibilitychange");
+  assert.equal(checks().length,1);
+  await take("/open","POST")(null,"连接失败");
+  assert.equal(checks().length,0);
+});
+
 test("主脚本首次加载失败后仅重试一次，播放器不阻塞首页启动", async () => {
   const boot = [...html.matchAll(/<script>([^]*?)<[/]script>/g)].at(-1)[1];
   const scripts = new Map(), timers = new Map();

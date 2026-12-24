@@ -5,6 +5,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
 from hg_common import DEFAULT_BASE, HGCoreError
@@ -69,7 +70,8 @@ class Routes:
         self.path = path
         self.lock = threading.RLock()
         self.busy = ""
-        self.pending_speed = False
+        self.pending = ""
+        self.opening = False
         self.refresh_after = 0
         self.warning = ""
         self.checked = 0
@@ -112,14 +114,28 @@ class Routes:
             raise HGCoreError("未知线路操作")
         with self.lock:
             if self.busy:
-                if queue and action == "speed":
-                    self.pending_speed = True
+                if queue and action == "speed" and not self.pending:
+                    self.pending = "speed"
                 return False
-            self.busy, self.warning = action, ""
+            self.busy = action
+            if action != "video":
+                self.warning = ""
             if action == "refresh":
                 self.refresh_after = time.monotonic() + 300
         threading.Thread(target=self.run, args=(action,), daemon=True).start()
         return True
+
+    def on_open(self):
+        """Share a refresh and subsequent video probe across concurrent opens."""
+        with self.lock:
+            if self.opening:
+                return
+            self.opening = True
+            if not self.busy:
+                self.launch("refresh")
+            elif self.busy != "refresh":
+                # A refresh includes a speed test, so it covers any queued one.
+                self.pending = "refresh"
 
     def recover(self):
         # Concurrent player requests should trigger at most one background scan.
@@ -235,11 +251,14 @@ class Routes:
                 return
             if action == "video":
                 site = self.state.get_client()
-                slots = getattr(self.state.playback, "slots", self.state.media.slots)
+                slots = self.state.playback.slots
                 if not slots.acquire(False):
                     raise HGCoreError("播放连接已满，请稍后检测")
                 try:
                     self.test_video(site)
+                except HTTPError as exc:
+                    exc.close()
+                    raise HGCoreError(f"视频源请求失败（HTTP {exc.code}）") from exc
                 finally:
                     slots.release()
                 with self.lock:
@@ -280,6 +299,12 @@ class Routes:
         finally:
             with self.lock:
                 self.busy = ""
-                if self.pending_speed:
-                    self.pending_speed = False
-                    self.launch("speed")
+                if self.pending:
+                    # Apply settings changes before probing the selected site.
+                    follow_up, self.pending = self.pending, ""
+                    self.launch(follow_up)
+                elif self.opening:
+                    if action == "video":
+                        self.opening = False
+                    else:
+                        self.launch("video")

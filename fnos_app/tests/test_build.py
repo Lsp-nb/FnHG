@@ -26,6 +26,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(release.should_publish('0.0.9', '0.0.10'))
         self.assertFalse(release.should_publish('0.0.1', '0.0.1'))
 
+    def test_version_correction_is_limited_to_the_misnumbered_release(self):
+        before = 'd8370c957cee8c0f8b5118ad6d76194a073f0b8d'
+        self.assertTrue(release.should_publish('0.1.1', '0.1.4', before=before))
+        self.assertFalse(release.should_publish('0.1.1', '0.1.4', before='a' * 40))
+        self.assertFalse(release.should_publish('0.1.1', '0.1.4'))
+        self.assertFalse(release.should_publish('0.1.0', '0.1.4', before=before))
+        self.assertFalse(release.should_publish('0.1.1', '0.1.3', before=before))
+        self.assertTrue(release.should_publish('0.1.2', '0.1.1'))
+
     def test_notes_only_describe_the_matching_release(self):
         log = '## 0.0.10 · 示例\n错误章节\n## 0.0.1 · 正式版\n### 播放\n本次内容\n## 0.0.2\n其他章节'
         notes = release.release_notes('0.0.1', log, '')

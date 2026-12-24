@@ -2,7 +2,7 @@
 
 [返回项目首页](../README.md) · [目录](#目录) · [构建与安装](#构建与安装) · [离线回归测试](#离线回归测试) · [第三方组件](#第三方组件)
 
-当前版本为 **0.1.4 正式版**。应用 ID 为 `huangguo`，统一网关入口为 `/app/huangguo`。后端使用 Python 标准库，前端使用原生 JavaScript 和 ArtPlayer。运行环境为 fnOS 1.1.3100 或更高版本和飞牛的 `python312`。
+当前版本为 **0.1.1 正式版**。应用 ID 为 `huangguo`，统一网关入口为 `/app/huangguo`。后端使用 Python 标准库，前端使用原生 JavaScript 和 ArtPlayer。运行环境为 fnOS 1.1.3100 或更高版本和飞牛的 `python312`。
 
 ## 我的记录
 
@@ -83,8 +83,8 @@ python -B fnos_app/build.py --nosign
 
 | 构建选项 | FPK 清单中的 `platform` | 输出示例 |
 | --- | --- | --- |
-| `--platform x86` | `x86` | `huangguo-0.1.4-x86_64.fpk` |
-| `--platform arm` | `arm` | `huangguo-0.1.4-arm64.fpk` |
+| `--platform x86` | `x86` | `huangguo-0.1.1-x86_64.fpk` |
+| `--platform arm` | `arm` | `huangguo-0.1.1-arm64.fpk` |
 | `--platform both`（默认） | 分别写入上面两个值 | 两个安装包和两个校验文件 |
 
 [飞牛应用清单](https://developer.fnnas.com/docs/core-concepts/manifest)中的平台字段决定安装目标。应用使用 Python 和浏览器脚本，Python 运行时与 FFmpeg 由目标 NAS 提供。构建脚本准备一次公共资源，在独立临时目录写入各自的平台信息，逐包核对版本、平台、脚本执行权限和文件内容。所有目标通过校验后才输出安装包。源清单保留 `platform=all`。构建机使用与自身架构匹配的 `fnpack`。
@@ -180,7 +180,7 @@ python -B fnos_app/build.py --nosign
 2. 站点未连接时，检查代理设置；图片/m3u8 CDN 会自动尝试直连。
 3. 下载失败时，确认 ffmpeg 路径；查看任务“查看日志”里的 ffmpeg 输出。
 4. 遇到端口或网关问题时，确认 `app/ui/config` 的 `gatewayPrefix` 为 `/app/huangguo`，`gatewaySocket` 为 `app.sock`。
-5. 设置保存后界面没变化时，确认应用版本为 0.1.4 正式版并强制刷新页面。
+5. 设置保存后界面没变化时，确认应用版本为 0.1.1 正式版并强制刷新页面。
 6. 输出目录提示未授权时，请按[使用其他下载目录](#使用其他下载目录)刷新授权并检查读写权限。
 
 ## 离线回归测试

@@ -1,5 +1,5 @@
 appname=huangguo
-version=0.1.4
+version=0.1.1
 display_name=飞牛黄果
 desc=在飞牛上浏览短剧、在线播放、收藏和续播。管理员可授权下载目录、管理任务和本地片库。
 source=thirdparty
@@ -13,4 +13,4 @@ install_dep_apps=python312
 ctl_stop=true
 micro_app=true
 disable_authorization_path=false
-changelog=0.1.4 打开应用或从后台返回时自动刷新线路、测速并检测视频。多人同时打开共用一轮检测，管理员可在设置中查看结果。
+changelog=0.1.1 打开应用自动刷新线路并检测视频，自动核验新播放源，修复封面显示与 iPhone 双击播放问题，优化页内播放常亮。

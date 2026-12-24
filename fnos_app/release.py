@@ -9,8 +9,13 @@ from build import manifest_fields, manifest_version, target_names
 MANIFEST = 'fnos_app/huangguo/manifest'
 
 
-def should_publish(version, previous):
+def should_publish(version, previous, *, before=None):
     if previous is None:
+        return True
+    # Only the push replacing the misnumbered v0.1.4 release may decrease
+    # the version. Later pushes (including a future 0.1.4) use normal ordering.
+    if (before == 'd8370c957cee8c0f8b5118ad6d76194a073f0b8d'
+            and previous == '0.1.4' and version == '0.1.1'):
         return True
     return tuple(map(int, version.split('.'))) > tuple(map(int, previous.split('.')))
 
@@ -63,7 +68,7 @@ def main():
         except subprocess.CalledProcessError:
             print('无法读取推送前的版本清单，跳过自动发布；如需发布请手动运行工作流。')
             return
-        if not should_publish(version, manifest_version(old)):
+        if not should_publish(version, manifest_version(old), before=before):
             print('版本未递增，跳过发布。')
             return
     changelog_path = Path('CHANGELOG.md')

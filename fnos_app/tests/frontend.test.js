@@ -785,6 +785,51 @@ test("推荐预览单击立即切换播放，滑动换剧和长按加速不会�
   controls.dispose();
 });
 
+test("iPhone 只收到两次触摸也能双击切换，指针丢失、兼容点击和拖动不会误触", () => {
+  const document = new Element(), window = Object.assign(new Element(), {ontouchstart:null});
+  document.getElementById = id => document.querySelector(id);
+  const surface = document.getElementById("play-start");
+  surface.getBoundingClientRect = () => ({left:0, width:320});
+  const timers = new Map();
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document,window,mountArt,setTimeout(fn,ms){ timers.set(fn,ms); return fn; },clearTimeout(fn){ timers.delete(fn); }});
+  const video = Object.assign(new Element(), {canvas:{}, paused:false, currentTime:10, duration:100});
+  let toggles = 0;
+  const controls = mount(video, () => { toggles++; video.paused = !video.paused; }, () => true, () => {}, false);
+  const point = {clientX:140, clientY:96};
+  function tap(timeStamp, pointers, end = point) {
+    const pointer = {...point, pointerType:"touch", pointerId:9, button:0, isPrimary:true, timeStamp};
+    if (pointers) surface.onpointerdown(pointer);
+    const event = {timeStamp, cancelable:true, preventDefault(){}, touches:[point], changedTouches:[point]};
+    surface.events.touchstart(event);
+    if (pointers) {
+      surface.onpointerup({...pointer,...end});
+      surface.onlostpointercapture(pointer);
+    }
+    surface.events.touchend({...event,timeStamp:timeStamp+20,touches:[],changedTouches:[end]});
+    surface.onclick({timeStamp:timeStamp+50,detail:0});
+  }
+  tap(100,true);
+  tap(260,false);
+  assert.equal(toggles,1);
+  assert.equal(video.paused,true);
+  tap(990,false);
+  tap(1210,false);
+  assert.equal(toggles,2);
+  assert.equal(video.paused,false);
+  tap(1800,true);
+  tap(1930,true,{...point,clientX:220});
+  assert.equal(video.currentTime,35);
+  assert.equal(toggles,2);
+  tap(2750,false);
+  const singleTap = [...timers].find(([,ms])=>ms === 420)[0];
+  singleTap();
+  assert.ok(document.getElementById("stage").classList.contains("quiet"));
+  assert.equal(toggles,2);
+  controls.dispose();
+  assert.equal(surface.events.touchend,undefined);
+});
+
 test("图文视频没有选集按钮，仍需双击切换播放，原生双击不会重复切换", () => {
   const document = new Element(), window = new Element();
   document.getElementById = id => document.querySelector(id);

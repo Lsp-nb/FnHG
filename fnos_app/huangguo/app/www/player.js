@@ -362,9 +362,10 @@ function mountTransport(video, toggle, hasSource, save, single, swipe, wake = cr
   let fade, press, hold, boost, dragging, blocked = false, nativeFull = false;
   const listeners = [];
   let direction, leaveDialog, lastTap, disposed = false;
-  let lastPointerUp = -Infinity;
-  function on(target, event, fn) {
-    target.addEventListener(event, fn);
+  const nativeTouch = !!video.canvas && !swipe && "ontouchstart" in window;
+  let lastRelease = -Infinity;
+  function on(target, event, fn, options) {
+    target.addEventListener(event, fn, options);
     listeners.push(() => target.removeEventListener(event, fn));
   }
   const retryButton = video.canvas && !single ? el("wake-retry") : null;
@@ -552,7 +553,7 @@ function mountTransport(video, toggle, hasSource, save, single, swipe, wake = cr
   }
   function up(e) {
     if (!press || press.id !== e.pointerId) return;
-    lastPointerUp = e.timeStamp ?? -Infinity;
+    lastRelease = e.timeStamp ?? -Infinity;
     // A fast flick may be delivered as just a down and an up.
     if (!press.scrub) move(e);
     if (!press) return;
@@ -575,9 +576,35 @@ function mountTransport(video, toggle, hasSource, save, single, swipe, wake = cr
       lastTap = null;
       if (quiet) reveal();
       else hide();
-    }, 380)};
+    }, nativeTouch && e.pointerType === "touch" ? 420 : 380)};
   }
-  surface.onpointerdown = down;
+  // On the iPhone canvas, a tap can deliver touchstart/end without the
+  // corresponding pointer pair or dblclick. Feed only one stream into the
+  // gesture recognizer. Keep mouse input and the recommendation feed separate.
+  if (nativeTouch) {
+    function finger(event) {
+      const {clientX, clientY} = event.changedTouches[0];
+      // Touch events stay targeted to the original element without pointer capture.
+      return {clientX, clientY, timeStamp:event.timeStamp, pointerType:"touch", isPrimary:true, button:0};
+    }
+    on(surface, "touchstart", event => {
+      if (event.cancelable) event.preventDefault();
+      if (event.touches.length !== 1) { cancel(); return; }
+      down(finger(event));
+    }, {passive:false});
+    on(surface, "touchmove", event => {
+      if (event.touches.length === 1) move(finger(event));
+    });
+    on(surface, "touchend", event => {
+      if (event.cancelable) event.preventDefault();
+      if (ui.locked) return reveal();
+      if (!event.touches.length) up(finger(event));
+    }, {passive:false});
+    on(surface, "touchcancel", () => { cancel(); reveal(); });
+  }
+  surface.onpointerdown = e => {
+    if (!nativeTouch || e.pointerType !== "touch") down(e);
+  };
   surface.onpointermove = move;
   surface.onpointerup = up;
   surface.onpointercancel = surface.onlostpointercapture = e => {
@@ -588,7 +615,7 @@ function mountTransport(video, toggle, hasSource, save, single, swipe, wake = cr
     e?.stopPropagation?.();
     if (ui.locked) return reveal();
     // Some WebViews send a zero-detail click after a touch pointerup.
-    if (!e || (e.detail === 0 && (e.timeStamp == null || e.timeStamp - lastPointerUp >= 400))) toggle();
+    if (!e || (e.detail === 0 && (e.timeStamp == null || e.timeStamp - lastRelease >= 400))) toggle();
   };
   surface.ondblclick = e => {
     e.preventDefault();
@@ -596,7 +623,7 @@ function mountTransport(video, toggle, hasSource, save, single, swipe, wake = cr
     if (swipe || ui.locked || ui.choosing || press || dragging) return;
     // A slower OS double-click may arrive after our first tap timer expired.
     // The pointer path already cleared lastTap if it handled the pair.
-    if (lastTap || e.timeStamp - lastPointerUp >= 400) {
+    if (lastTap || e.timeStamp - lastRelease >= 400) {
       cancel();
       toggle();
     }

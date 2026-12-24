@@ -83,6 +83,44 @@ class ImageTests(unittest.TestCase):
         with self.assertRaises(hg_site.HGCoreError):
             h.handle_image(self.url.replace("pic.hfdqcn.cn", "pic.hfdqcn.cn.invalid"))
 
+    def test_new_cover_cdn_uses_its_own_connection_and_signed_cache(self):
+        new = self.url.replace("pic.hfdqcn.cn", "pic.xafakw.cn")
+        self.handler.handle_image(new)
+        self.handler.handle_image(new.replace("1800000000", "1800000300"))
+        self.fetch.assert_called_once_with(new, preview=True)
+        client = hg_site.HttpClient("https://example.com")
+        old, current = Mock(host="pic.hfdqcn.cn"), Mock(host="pic.xafakw.cn")
+        for connection in (old, current):
+            response = connection.getresponse.return_value
+            response.status = 200
+            response.will_close = False
+            response.read.return_value = self.data
+        with patch.object(hg_site.http.client, "HTTPSConnection", side_effect=[old, current]) as connect:
+            client.get_image(self.url)
+            client.get_image(new)
+            client.get_image(new)
+        self.assertEqual([c.args[0] for c in connect.call_args_list], ["pic.hfdqcn.cn", "pic.xafakw.cn"])
+        self.assertEqual(current.request.call_count, 2)
+
+    def test_only_catalogue_cover_urls_can_use_a_rotated_cdn(self):
+        h = self.handler
+        h.send_json = Mock()
+        url = self.url.replace("pic.hfdqcn.cn", "fresh.example.org")
+        with patch.object(h, "_catalog_images", server.OrderedDict()):
+            with self.assertRaises(hg_site.HGCoreError):
+                h.handle_image(url)
+            h.send_catalog({"ok":True, "data":{"sections":[{"items":[{"cover":url}]}]}})
+            h.handle_image(url)
+            self.fetch.assert_called_once_with(url, preview=True)
+            with self.assertRaises(hg_site.HGCoreError):
+                h.handle_image(url.replace("a.jpeg", "other.jpeg"))
+            private = url.replace("fresh.example.org", "private.example.org")
+            h.send_catalog({"ok":True, "data":{"featured":[{"mobile_banner":private}]}})
+            h.state.get_client.return_value = hg_site.SiteClient(Mock(data={"base":"https://example.org"}))
+            with patch.object(hg_site.socket, "getaddrinfo", return_value=[(2,1,6,"",("10.0.0.2",443))]), \
+                    self.assertRaisesRegex(hg_site.HGCoreError, "公网"):
+                h.handle_image(private)
+
     def test_migrate_old_cache_and_recover_from_bad_data(self):
         h = self.handler
         legacy = h.image_cache_path(self.url).with_suffix(".jpg")
@@ -125,6 +163,7 @@ class ImageTests(unittest.TestCase):
     def test_reset_then_reuse_healthy_connection_with_signed_path(self):
         client = hg_site.HttpClient("https://example.com")
         broken, healthy = Mock(), Mock()
+        healthy.host = "pic.hfdqcn.cn"
         broken.getresponse.side_effect = ConnectionResetError()
         healthy.getresponse.return_value = Mock(status=200, will_close=False)
         healthy.getresponse.return_value.read.return_value = self.data
@@ -520,7 +559,7 @@ class PlaybackTests(unittest.TestCase):
             self.assertEqual(result["kind"],"hls")
             client.post_playback.assert_called_once_with(42,3)
             client.playback.assert_not_called()
-            prepare.assert_called_once_with(client,source,source["url"])
+            prepare.assert_called_once_with(client, source, source["url"], 42, 1, 3)
             self.service.release("bob",result["path"])
             self.assertTrue(self.service.sessions)
             self.service.release("alice",result["path"])
@@ -601,6 +640,54 @@ class PlaybackTests(unittest.TestCase):
             self.assertIsNone(req.get_header("X-cdn-auth"))
             self.assertIsNone(req.get_header("X-cdn-app"))
         self.assertEqual(requests[2].get_header("Range"), "bytes=0-1023")
+
+    def test_playlist_accepts_verified_xafakw_hosts_only(self):
+        url = "https://yd-lphu-hls.bustvg.cn/main.m3u8"
+        pl = self.pb.Playlist({"url": url}, "https://huangguoai.com")
+        data = pl.rewrite(url, b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://tp1.xafakw.cn/file.key"\n'
+                               b'https://tp2.xafakw.cn/seg.ts\n')
+        self.assertEqual(data, b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="1"\n2\n')
+        for host in ("other.xafakw.cn", "tp1.xafakw.cn.invalid", "tp2.xafakw.cn:8080"):
+            with self.assertRaises(self.pb.HGCoreError):
+                pl.add("https://" + host + "/seg.ts")
+
+    def test_rotating_cdn_is_pinned_and_scoped_to_the_current_playlist(self):
+        url = "https://yd-lphu-hls.bustvg.cn/main.m3u8"
+        pl = self.pb.Playlist({"url":url}, "https://huangguoai.com")
+        remote = "https://new.example.org/segment.ts"
+        body = (b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://new.example.org/key"\n'
+                b'#EXTINF:4,\nhttps://new.example.org/segment.ts')
+        with patch.object(hg_site.socket, "getaddrinfo", return_value=[(2,1,6,"",("8.8.8.8",443))]) as dns:
+            self.assertEqual(pl.rewrite(url, body),
+                             b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="1"\n#EXTINF:4,\n2\n')
+            dns.assert_called_once()
+        with patch.object(hg_site.socket, "create_connection") as connect, \
+                patch.object(hg_site._SSL_CONTEXT, "wrap_socket") as tls:
+            tls.side_effect = TimeoutError()
+            with self.assertRaises(OSError):
+                pl.fetch("2", None)
+            connect.assert_called_once_with(("8.8.8.8", 443), 12)
+            tls.assert_called_once_with(connect.return_value, server_hostname="new.example.org")
+        with self.assertRaises(self.pb.HGCoreError):
+            pl.rewrite(remote, b'#EXTM3U\n#EXTINF:4,\nhttps://other.example.org/seg.ts')
+        with self.assertRaises(self.pb.HGCoreError):
+            self.pb.Playlist({"url":remote}, "https://huangguoai.com")
+
+    def test_auto_cdn_rejects_private_dns_and_unrelated_urls(self):
+        url = "https://yd-lphu-hls.bustvg.cn/main.m3u8"
+        pl = self.pb.Playlist({"url":url}, "https://huangguoai.com")
+        for address in ("127.0.0.1", "10.2.3.4", "169.254.169.254", "::1", "fc00::1", "::ffff:127.0.0.1"):
+            answers = [(2,1,6,"",("8.8.8.8",443)), (2,1,6,"",(address,443))]
+            with patch.object(hg_site.socket, "getaddrinfo", return_value=answers), self.assertRaises(self.pb.HGCoreError):
+                pl.rewrite(url, b'#EXTM3U\n#EXTINF:4,\nhttps://new.example.org/a.ts')
+        with patch.object(hg_site.socket, "getaddrinfo") as dns:
+            for link in (b'https://new.example.org/file', b'#EXTINF:4,\nhttp://new.example.org/a',
+                         b'#EXTINF:4,\nhttps://new.example.org:8080/a', b'#EXTINF:4,\nhttps://user@new.example.org/a',
+                         b'#COMMENT:URI="https://new.example.org/file"'):
+                with self.assertRaises(self.pb.HGCoreError):
+                    pl.rewrite(url, b'#EXTM3U\n' + link)
+            dns.assert_not_called()
+        self.assertFalse(pl.addresses)
 
     def test_truncated_segments_are_not_served_as_success(self):
         from http.client import IncompleteRead
@@ -722,6 +809,20 @@ class PlaybackTests(unittest.TestCase):
             stream.fetch("1", None)
         renew.assert_called_once()
 
+    def test_connection_failure_renews_matching_segments_only_once(self):
+        old, fresh = Mock(), Mock()
+        old.initial = fresh.initial = (b"#EXTM3U\n#EXTINF:3,\n1", "test", None)
+        old.fetch.side_effect = ConnectionResetError()
+        fresh.fetch.return_value = b"segment"
+        renew = Mock(return_value=fresh)
+        stream = self.pb.StreamSession(old, renew)
+        self.assertEqual(stream.fetch("1", "bytes=0-1023"), b"segment")
+        fresh.fetch.assert_called_once_with("1", "bytes=0-1023")
+        fresh.fetch.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            stream.fetch("1", None)
+        renew.assert_called_once()
+
     def test_missing_local_does_not_contact_site(self):
         with self.assertRaisesRegex(self.pb.HGCoreError, "本地 MP4"):
             self.service.start("alice", 42, 2, False, "local")
@@ -833,6 +934,37 @@ class RouteTests(unittest.TestCase):
             self.state.settings.data["base"] = preferred
             self.routes.run("speed")
             self.state.use_site.assert_called_with(expected, preferred)
+
+    def test_new_playlist_origin_requires_same_episode_on_another_verified_mirror(self):
+        self.routes.recover = Mock()
+        site, mirror = "https://aa.rotated.cc", "https://bb.rotated.cc"
+        self.routes.sites = [site, mirror]
+        self.state.settings.data["base"] = "https://custom.invalid"
+        self.routes.http = Mock()
+        request = self.routes.http.return_value.request
+        request.return_value = b'{"status":1,"data":{"streams":{"main":"https://new.example.org/v.m3u8"}}}'
+        self.assertFalse(self.routes.confirm_media_host("https://custom.invalid", "new.example.org", 9, 2))
+        self.routes.http.assert_not_called()
+        self.assertTrue(self.routes.confirm_media_host(site, "new.example.org", 9, 2))
+        self.routes.http.assert_called_once_with(mirror)
+        self.assertEqual(request.call_args.args, ("POST", "/api/videos/9/episodes/2/playback"))
+        self.assertFalse(request.call_args.kwargs["allow_redirects"])
+        self.assertFalse(self.routes.confirm_media_host(site, "other.example.org", 9, 2))
+        self.routes.recover.assert_called_once()
+        request.return_value = b'{"status":1,"data":{"videos":[{"index":3,"url":"https://new.example.org/v.m3u8"}]}}'
+        self.assertFalse(self.routes.confirm_media_host(site, "new.example.org", 9, 1, 2))
+        self.assertTrue(self.routes.confirm_media_host(site, "new.example.org", 9, 1, 3))
+
+    def test_failed_connections_trigger_one_refresh_with_cooldown(self):
+        with patch.object(routes.threading, "Thread") as thread, patch.object(routes.time, "monotonic", return_value=10) as now:
+            self.routes.recover()
+            self.assertEqual(self.routes.busy, "refresh")
+            self.routes.busy = ""
+            self.routes.recover()
+            thread.assert_called_once()
+            now.return_value = 311
+            self.routes.recover()
+            self.assertEqual(thread.call_count, 2)
 
     def test_video_status_belongs_to_site(self):
         self.state.get_client.return_value = self.state.client

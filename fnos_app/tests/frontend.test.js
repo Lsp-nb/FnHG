@@ -785,6 +785,29 @@ test("推荐预览单击立即切换播放，滑动换剧和长按加速不会�
   controls.dispose();
 });
 
+test("图文视频没有选集按钮，仍需双击切换播放，原生双击不会重复切换", () => {
+  const document = new Element(), window = new Element();
+  document.getElementById = id => document.querySelector(id);
+  const surface = document.getElementById("play-start");
+  surface.getBoundingClientRect = () => ({left:0, width:320});
+  const video = Object.assign(new Element(), {paused:true});
+  const mount = vm.runInNewContext(readFileSync(join(www,"player.js"),"utf8") + "\nmountTransport",
+    {document,window,mountArt,clearTimeout,setTimeout});
+  const controls = mount(video, () => { video.paused = !video.paused; }, () => true, () => {}, true);
+  const tap = {isPrimary:true, pointerType:"touch", button:0, pointerId:1, clientX:120, clientY:90};
+  for (const timeStamp of [100, 300]) {
+    surface.onpointerdown({...tap,timeStamp});
+    surface.onpointerup({...tap,timeStamp:timeStamp+30});
+    assert.equal(video.paused,timeStamp === 100);
+  }
+  const dbl = {preventDefault(){}, stopPropagation(){}};
+  surface.ondblclick({...dbl,timeStamp:350});
+  assert.equal(video.paused,false);
+  surface.ondblclick({...dbl,timeStamp:1200});
+  assert.equal(video.paused,true);
+  controls.dispose();
+});
+
 test("仅前台播放期间保持屏幕常亮，退出后释放尚在申请的锁", async () => {
   const document = new Element(), window = new Element();
   document.getElementById = id => document.querySelector(id);
@@ -818,6 +841,63 @@ test("仅前台播放期间保持屏幕常亮，退出后释放尚在申请的�
   controls.dispose();
   await grant();
   assert.equal(released,3);
+});
+
+test("iPhone 从点播到首帧沿用手势获得的常亮锁，系统释放后无需等下一帧即可恢复", async () => {
+  const document = new Element(), window = new Element();
+  document.getElementById = id => document.querySelector(id);
+  const timers = new Map(), locks = [];
+  let allowed = true;
+  const navigator = {wakeLock:{async request() {
+    if (!allowed) throw new Error("gesture required");
+    const lock = Object.assign(new EventTarget(), {released:false, async release() {
+      this.released = true;
+      this.dispatchEvent(new Event("release"));
+    }});
+    locks.push(lock);
+    return lock;
+  }}};
+  const {mountTransport, createPlaybackWakeLock} = vm.runInNewContext(
+    readFileSync(join(www,"player.js"),"utf8") + "\n({mountTransport, createPlaybackWakeLock})",
+    {document,window,mountArt,navigator,
+      setTimeout(fn,ms) { timers.set(fn,ms); return fn; }, clearTimeout(fn) { timers.delete(fn); }});
+  const flush = () => new Promise(setImmediate);
+  const wake = createPlaybackWakeLock();
+  wake.prepare();
+  allowed = false;
+  await flush();
+  assert.equal(locks.length,1);
+  const video = Object.assign(new EventTarget(), {canvas:{},paused:true});
+  const retry = document.getElementById("wake-retry");
+  retry.hidden = true;
+  const controls = mountTransport(video,()=>{},()=>true,()=>{},false,null,wake);
+  controls.reset(true);
+  wake.prepare();
+  controls.ready();
+  video.paused = false;
+  video.dispatchEvent(new Event("play"));
+  video.dispatchEvent(new Event("playing"));
+  await flush();
+  assert.equal(locks[0].released,false);
+  assert.equal(locks.length,1);
+  assert.ok(![...timers.values()].includes(20000));
+  await locks[0].release();
+  const recover = [...timers.keys()].find(fn => timers.get(fn) === 1000);
+  timers.delete(recover);
+  recover();
+  await flush();
+  assert.equal(retry.hidden,false);
+  allowed = true;
+  retry.onclick();
+  await flush();
+  assert.equal(locks.length,2);
+  assert.equal(retry.hidden,true);
+  assert.ok(![...timers.values()].includes(10000));
+  await locks[1].release();
+  video.paused = true;
+  video.dispatchEvent(new Event("pause"));
+  assert.ok(![...timers.values()].includes(1000));
+  controls.dispose();
 });
 
 test("系统全屏受限时保留播放器，退出和销毁后视频仍在标题下方", async () => {
@@ -979,7 +1059,7 @@ test("单击显隐控件、双击播放暂停、长按下滑锁定和上滑解�
   });
   const mount = vm.runInNewContext(readFileSync(join(www, "player.js"), "utf8") + "\nmountPlayer",
     {document, mountArt, InlineMovie: class {static limitation() {return "";} constructor() {return video;}}, window: {addEventListener(){}, removeEventListener(){}},
-     setTimeout(fn, ms) { if (ms === 400) hold = fn; if (ms === 280) singleTap = fn; if (ms === 2700) fade = fn; }, clearTimeout() {},
+     setTimeout(fn, ms) { if (ms === 400) hold = fn; if (ms === 380) singleTap = fn; if (ms === 2700) fade = fn; }, clearTimeout() {},
      Audio: class { constructor() { throw Error("unexpected second stream"); } },
      navigator: {userAgent: "iPhone"}});
   let fade;
@@ -1028,6 +1108,16 @@ test("单击显隐控件、双击播放暂停、长按下滑锁定和上滑解�
   assert.equal(video.playbackRate, 1.25);
   assert.equal(stage.classList.contains("boosting"), false);
   const center = {...touch, pointerType:"touch", clientX:150};
+  // Touch clients can send a compatibility click and a native dblclick as well.
+  for (const offset of [0, 1000]) {
+    for (const timeStamp of [offset, offset + 320]) {
+      surface.onpointerdown({...center,timeStamp});
+      surface.onpointerup({...center,timeStamp:timeStamp+20,clientX:161});
+      surface.onclick({detail:0,timeStamp:timeStamp+30});
+    }
+    surface.ondblclick({timeStamp:offset+360,preventDefault(){},stopPropagation(){}});
+    assert.equal(video.paused,offset === 0);
+  }
   surface.onpointerdown(center);
   hold();
   surface.onpointermove({...center,clientY:150});

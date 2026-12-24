@@ -13,6 +13,7 @@ import signal
 import threading
 import time
 import traceback
+from collections import OrderedDict
 from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,7 +26,7 @@ except ImportError:
     UnixStreamServer = None
 
 import hg_core as core
-from hg_site import IMAGE_HOST
+from hg_site import IMAGE_HOSTS, known_image_host
 from personal import Personal, SECTIONS
 from jobs import JobManager
 from media import MediaService
@@ -40,7 +41,7 @@ GATEWAY_PREFIX = (os.environ.get("GATEWAY_PREFIX") or "/app/huangguo").rstrip("/
 SOCKET_PATH = os.environ.get("SOCKET_PATH") or ""
 PORT = int(os.environ.get("PORT") or 0)
 WWW_DIR = APP_DIR / "www"
-VERSION = "0.1.0"
+VERSION = "0.1.2"
 VERSION_LABEL = "正式版"
 # Operations open to a signed-in non-administrator. All NAS operations are
 # administrator-only even if the desktop entry is visible to all users.
@@ -54,7 +55,6 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 CACHE_DIR = STATE_DIR / "cache" / "images"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-ALLOWED_IMAGE_SUFFIXES = (".hfdqcn.cn", ".aluxvl.cn", ".huangguoai.com")
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -409,6 +409,31 @@ class AppHandler(BaseHTTPRequestHandler):
 
     _image_lock = threading.Lock()
     _pending_images = {}
+    _catalog_images = OrderedDict()
+
+    def send_catalog(self, payload, **kwargs):
+        # Remember exact upstream covers, never URLs from personal records or
+        # viewer input. A new CDN gets no general-purpose proxy access.
+        def covers(item):
+            if isinstance(item, list):
+                for child in item:
+                    yield from covers(child)
+            elif isinstance(item, dict):
+                for key in ("cover", "banner", "mobile_banner"):
+                    value = item.get(key)
+                    if isinstance(value, str) and value.startswith("https://"):
+                        yield value
+                for key in ("featured", "sections", "items"):
+                    yield from covers(item.get(key))
+
+        with self._image_lock:
+            for url in covers(payload["data"]):
+                digest = hashlib.sha256(url.encode("utf8")).digest()
+                self._catalog_images[digest] = None
+                self._catalog_images.move_to_end(digest)
+                if len(self._catalog_images) > 4096:
+                    self._catalog_images.popitem(last=False)
+        return self.send_json(payload, **kwargs)
 
     @staticmethod
     def image_cache_path(url):
@@ -432,12 +457,17 @@ class AppHandler(BaseHTTPRequestHandler):
         if port not in (None, 80, 443):
             raise core.HGCoreError("图片 URL 无效")
         host = (parsed.hostname or "").lower()
-        if not any(host == s.lstrip(".") or host.endswith(s) for s in ALLOWED_IMAGE_SUFFIXES):
-            raise core.HGCoreError("图片域名不在白名单")
+        secure = parsed.scheme == "https" and port in (None, 443)
+        if not known_image_host(host, https=secure):
+            with self._image_lock:
+                issued = hashlib.sha256(url.encode("utf8")).digest() in self._catalog_images
+            if (not issued or not host or not secure or parsed.netloc.lower() not in (host, host + ":443")
+                    or "\\" in url or any(c in url for c in "\r\n\t")):
+                raise core.HGCoreError("图片域名不在白名单")
         # Only the catalogue CDN's expiring signature is independent of content.
         # Keep the original signed URL for network requests and legacy cache hits.
         key = url
-        if (parsed.scheme == "https" and parsed.netloc == IMAGE_HOST
+        if (parsed.scheme == "https" and parsed.netloc in IMAGE_HOSTS
                 and parsed.path.startswith("/upload_01/") and not parsed.params
                 and re.fullmatch(r"auth_key=[0-9]{10}-[0-9]+-[0-9]+-[a-fA-F0-9]{32}", parsed.query)):
             key = parsed._replace(query="", fragment="").geturl()
@@ -555,10 +585,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "data": data})
             if path == "/api/home":
                 refresh = "no-cache" in self.headers.get("Cache-Control", "").lower()
-                return self.send_json({"ok": True, "data": state.get_client().cached_home(refresh)}, compress=True)
+                return self.send_catalog({"ok": True, "data": state.get_client().cached_home(refresh)}, compress=True)
             if path == "/api/rank":
                 typ = (query.get("type") or ["hot"])[0]
-                return self.send_json({"ok": True, "data": state.get_client().rank(typ)})
+                return self.send_catalog({"ok": True, "data": state.get_client().rank(typ)})
             if path in ("/api/catalog", "/api/search", "/api/topics", "/api/topic"):
                 def param(name, default=""):
                     return (query.get(name) or [default])[0]
@@ -566,8 +596,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 items, pg = state.get_client().catalog_page(
                     key, self._int_param(param("page", "1"), "页码", 1), param("view"), param("slug"), param("q"))
                 if path in ("/api/topics", "/api/topic"):
-                    return self.send_json({"ok": True, "data": items, "pagination": pg}, compress=True)
-                return self.send_json({"ok": True, "data": {"items": items, "pagination": pg}}, compress=True)
+                    return self.send_catalog({"ok": True, "data": items, "pagination": pg}, compress=True)
+                return self.send_catalog({"ok": True, "data": {"items": items, "pagination": pg}}, compress=True)
             if path == "/api/module":
                 key = (query.get("key") or ["duanju"])[0]
                 if key not in core.MODULES:
@@ -575,10 +605,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 page = self._int_param((query.get("page") or ["1"])[0], "页码", 1)
                 sort = "new" if query.get("sort") == ["new"] else None
                 items, pg = state.get_client().module_page(key, page, sort=sort)
-                return self.send_json({"ok": True, "data": {"items": items, "pagination": pg}})
+                return self.send_catalog({"ok": True, "data": {"items": items, "pagination": pg}})
             if path == "/api/recent":
                 limit = self._int_param((query.get("limit") or ["50"])[0], "数量限制", 50)
-                return self.send_json({"ok": True, "data": state.get_client().recent(limit)})
+                return self.send_catalog({"ok": True, "data": state.get_client().recent(limit)})
             if path == "/api/local-cover":
                 try:
                     result = local_cover(state.settings.output_root(create=False),
@@ -615,13 +645,13 @@ class AppHandler(BaseHTTPRequestHandler):
                             break
                     except OSError:
                         continue
-                return self.send_json({"ok": True, "data": detail})
+                return self.send_catalog({"ok": True, "data": detail})
             if path == "/api/post":
                 pid = self._int_param((query.get("id") or ["0"])[0], "文章编号", 0)
                 post = dict(state.get_client().post(pid))
                 post.pop("video_url", None)
                 post["personal"] = state.personal.state(owner, "post", pid)
-                return self.send_json({"ok": True, "data": post})
+                return self.send_catalog({"ok": True, "data": post})
             if path == "/api/library":
                 q = (query.get("q") or [""])[0]
                 module = (query.get("module") or [""])[0] or None

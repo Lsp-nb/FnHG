@@ -2141,20 +2141,30 @@
 
   async function openDetail(id, autoplay=false, download=false, disk=false, startEpisode, options) {
     if (!isAdmin) { disk = false; download = false; }
-    if (typeof InlineMovie !== "undefined" && InlineMovie.enabled()) InlineMovie.unlock();
+    const iphone = typeof InlineMovie !== "undefined" && InlineMovie.enabled();
+    if (iphone) InlineMovie.unlock();
     const request = ++state.modalRequest;
     showModal('<div class="loading">加载详情中…</div>');
+    // Ask during the actual tap. WebKit can deny the first request after a slow fetch.
+    const openingLock = iphone && autoplay && globalThis.createPlaybackWakeLock?.();
+    if (openingLock) {
+      openingLock.prepare();
+      disposePlayer = openingLock.release;
+    }
     try {
       const m = await api("/detail?id=" + encodeURIComponent(id) + (disk ? "&disk=1" : ""));
       if (request !== state.modalRequest) return;
       if (await globalThis.hgPlayerReady === false) throw new Error("播放器加载失败，请重新打开应用");
       if (request !== state.modalRequest) return;
       const record = recordInfo(m, "video", disk);
+      // Transfer the loading screen's lock to the player across showModal's reset.
+      if (openingLock) disposePlayer = null;
       showModal(`
         <div class="watch-grid">
           <div class="watch-main">
             <div class="watch-title"><button id="back-list" aria-label="返回列表" title="返回列表"><svg class="icon"><use href="#i-arrow"/></svg></button><strong>${esc(m.title)}</strong><span id="playing-ep"></span></div>
             ${playerMarkup(m)}
+            <button id="wake-retry" hidden>屏幕常亮未开启，点此重试</button>
             <div id="reactions" role="group" aria-label="作品互动"></div>
             <div class="watch-tools">
               <label class="quality"><span id="source"></span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
@@ -2194,7 +2204,8 @@
       $(".content").inert = true;
       $("#back-list").addEventListener("click",closeModal);
       $(".modal-card").scrollTop = 0;
-      disposePlayer = mountPlayer(m, api, API, autoplay, bindReactions(m, record), startEpisode, rememberView(record), options);
+      disposePlayer = mountPlayer(m, api, API, autoplay, bindReactions(m, record), startEpisode, rememberView(record),
+        openingLock ? {...options, wake:openingLock} : options);
       if (!isAdmin) {
         $("#local-line").hidden = true;
         $("#play-line").options[0].textContent = "自动选择在线线路";
@@ -2222,6 +2233,7 @@
         }
       });
     } catch (e) {
+      if (openingLock) openingLock.release();
       if (request === state.modalRequest) showModal('<div class="empty">' + esc(e.message) + "</div>");
     }
   }

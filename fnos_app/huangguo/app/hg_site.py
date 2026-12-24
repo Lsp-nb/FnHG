@@ -5,6 +5,7 @@ import io
 import html as html_lib
 from html.parser import HTMLParser
 import http.client
+import ipaddress
 import json
 import queue
 import re
@@ -158,7 +159,8 @@ class ApiRejected(HGCoreError):
     """The server responded, but rejected this particular request."""
 
 
-IMAGE_HOST = "pic.hfdqcn.cn"
+IMAGE_HOSTS = frozenset({"pic.hfdqcn.cn", "pic.xafakw.cn"})
+IMAGE_SUFFIXES = (".hfdqcn.cn", ".aluxvl.cn", ".huangguoai.com")
 IMAGE_TIMEOUT = 6
 IMAGE_MAX_BYTES = 12 * 1024 * 1024
 _SSL_CONTEXT = ssl.create_default_context()
@@ -167,6 +169,59 @@ _SSL_CONTEXT = ssl.create_default_context()
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def public_addresses(host):
+    if len(host) > 253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+        raise HGCoreError("媒体源域名无效")
+    addresses = []
+    for result in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(result[4][0])
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or getattr(ip, "ipv4_mapped", None):
+            raise HGCoreError("媒体源必须使用公网地址")
+        if str(ip) not in addresses:
+            addresses.append(str(ip))
+    if not addresses:
+        raise HGCoreError("媒体源域名解析失败")
+    return addresses
+
+
+class MediaHTTPSHandler(urllib.request.HTTPSHandler):
+    """Connect to the checked IP, preserving the original Host and TLS name."""
+    def __init__(self, address, proxy):
+        super().__init__(context=_SSL_CONTEXT)
+        self.address = address
+        self.socks = proxy if proxy and urllib.parse.urlsplit(proxy).scheme in ("socks5", "socks5h") else None
+
+    @classmethod
+    def opener(cls, address, proxy):
+        handler = cls(address, proxy)
+        proxies = {"https": proxy} if proxy and not handler.socks else {}
+        return urllib.request.build_opener(urllib.request.ProxyHandler(proxies), _NoRedirect(), handler)
+
+    def https_open(self, req):
+        address, socks = self.address, self.socks
+        hostname = urllib.parse.urlsplit(req.full_url).hostname
+
+        class Connection(http.client.HTTPSConnection):
+            def connect(self):
+                if socks:
+                    raw = _socks5_connect(socks, address, 443, self.timeout)
+                elif self._tunnel_host:
+                    # urllib has already set the proxy credentials and CONNECT headers.
+                    self._tunnel_host = address
+                    http.client.HTTPConnection.connect(self)
+                    raw = self.sock
+                else:
+                    raw = socket.create_connection((address, 443), self.timeout)
+                self.sock = _SSL_CONTEXT.wrap_socket(raw, server_hostname=hostname)
+
+        return self.do_open(Connection, req, context=_SSL_CONTEXT)
+
+
+def known_image_host(host, *, https=True):
+    # Older catalogue entries may still contain plain HTTP links.
+    return (https and host in IMAGE_HOSTS) or any(host == s[1:] or host.endswith(s) for s in IMAGE_SUFFIXES)
 
 
 class ImageConnections:
@@ -186,13 +241,13 @@ class ImageConnections:
                     candidate, used = self.idle.get_nowait()
                 except queue.Empty:
                     break
-                if now - used > 20:
+                if now - used > 20 or candidate.host != parts.hostname:
                     candidate.close()
                     continue
                 conn = candidate
                 break
             if conn is None:
-                conn = http.client.HTTPSConnection(IMAGE_HOST, timeout=IMAGE_TIMEOUT, context=_SSL_CONTEXT)
+                conn = http.client.HTTPSConnection(parts.hostname, timeout=IMAGE_TIMEOUT, context=_SSL_CONTEXT)
             target = parts.path + ("?" + parts.query if parts.query else "")
             conn.request("GET", target, headers={**HEADERS, "Referer": base + "/", "Accept": "*/*"})
             response = conn.getresponse()
@@ -466,7 +521,24 @@ class HttpClient:
 
     def get_image(self, url):
         parts = urllib.parse.urlsplit(url)
-        pooled = parts.scheme == "https" and parts.netloc == IMAGE_HOST and parts.path.startswith("/")
+        pooled = parts.scheme == "https" and parts.netloc in IMAGE_HOSTS and parts.path.startswith("/")
+        if parts.hostname and not known_image_host(parts.hostname):
+            # The gateway only forwards exact cover URLs issued by the catalogue.
+            addresses = public_addresses(parts.hostname)
+            attempts = [(address, None) for address in addresses[:2]]
+            attempts.extend((addresses[0], proxy) for proxy in self.proxies[:2])
+            for address, proxy in attempts:
+                opener = MediaHTTPSHandler.opener(address, proxy)
+                req = urllib.request.Request(url, headers={**HEADERS, "Referer": self.base + "/", "Accept": "*/*"})
+                try:
+                    with opener.open(req, timeout=IMAGE_TIMEOUT) as response:
+                        return self._read_body(response, IMAGE_MAX_BYTES, False)
+                except urllib.error.HTTPError as exc:
+                    exc.close()
+                    raise HGCoreError("图片服务返回 HTTP %d" % exc.code) from exc
+                except (OSError, http.client.HTTPException):
+                    continue
+            raise HGCoreError("图片连接失败")
         if pooled:
             # Retry quick resets on a fresh or already working connection. A slow
             # timeout should yield to another route rather than occupy a slot twice.
@@ -769,6 +841,8 @@ class SiteClient:
                         return b
                 except Exception:
                     continue
+            if self.routes:
+                self.routes.recover()
             raise HGCoreError("无法连接站点,请检查网络或代理设置")
 
     def _api_get(self, path, params=None):

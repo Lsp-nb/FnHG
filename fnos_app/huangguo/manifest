@@ -1,5 +1,5 @@
 appname=huangguo
-version=0.1.0
+version=0.1.2
 display_name=飞牛黄果
 desc=在飞牛上浏览短剧、在线播放、收藏和续播。管理员可授权下载目录、管理任务和本地片库。
 source=thirdparty
@@ -13,4 +13,4 @@ install_dep_apps=python312
 ctl_stop=true
 micro_app=true
 disable_authorization_path=false
-changelog=0.1.0 新增默认静音的随机短剧推荐，手机和电脑自动适配 16:9 横版及 9:16 竖版视频。推荐预览单击播放暂停，完整播放器单击显隐控件、双击播放暂停。支持播放常亮和长按滑动锁定倍速。
+changelog=0.1.2 修复封面不显示及双击播放、暂停失效。为你推荐保持单击切换。自动核验新的播放源和分片地址，线路失效时自动刷新，优化 iPhone 页内播放常亮。

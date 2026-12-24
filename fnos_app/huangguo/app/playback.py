@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urljoin, urlsplit
 
-from hg_site import HttpClient, image_ext
+from hg_site import HttpClient, MediaHTTPSHandler, public_addresses, image_ext
 from hg_common import HEADERS, HGCoreError
 from hg_download import _folder_marker, _looks_like_video, _ep_from_filename
 
@@ -118,7 +118,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-CDN_HOSTS = frozenset({"yd-lphu-hls.bustvg.cn"})
+CDN_HOSTS = frozenset({"yd-lphu-hls.bustvg.cn", "tp1.xafakw.cn", "tp2.xafakw.cn"})
 CDN_SUFFIXES = (".tjyyjk.cn", ".huangguoai.com", ".hfdqcn.cn", ".aluxvl.cn")
 
 
@@ -134,8 +134,9 @@ def trusted_hosts(config):
 
 
 class Playlist:
-    def __init__(self, source, base, proxies=(), hosts=CDN_HOSTS):
+    def __init__(self, source, base, proxies=(), hosts=CDN_HOSTS, confirm=None):
         self.hosts = hosts
+        self.addresses = {}
         self.proxies = proxies
         self.initial = None
         self.urls = {}
@@ -150,14 +151,22 @@ class Playlist:
             if name.lower() in ("x-cdn-app", "x-cdn-auth") and not any(c in value for c in "\r\n"):
                 self.auth_headers[name] = value
         self.host = urlsplit(source["url"]).hostname
-        self.add(source["url"])
+        self.add(source["url"], confirm)
 
-    def add(self, url):
+    def add(self, url, confirm=None):
         parsed = urlsplit(url)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.port not in (443, None)
-                or parsed.username is not None or "\\" in url
-                or (parsed.hostname not in self.hosts and not parsed.hostname.endswith(CDN_SUFFIXES))):
-            raise HGCoreError("播放源未获授权（%s）" % (parsed.hostname or "未知域名"))
+        host = parsed.hostname
+        if (parsed.scheme != "https" or not host or parsed.netloc.lower() not in (host, host + ":443")
+                or "\\" in url or any(c in url for c in "\r\n\t")):
+            raise HGCoreError("播放源未获授权（%s）" % (host or "未知域名"))
+        if host not in self.hosts and not host.endswith(CDN_SUFFIXES) and host not in self.addresses:
+            if not confirm or len(self.addresses) >= 8 or not confirm(host):
+                raise HGCoreError("播放源未获授权（%s）" % host)
+            addresses = public_addresses(host)
+            with self.lock:
+                if host not in self.addresses and len(self.addresses) >= 8:
+                    raise HGCoreError("播放列表中的域名过多")
+                self.addresses.setdefault(host, addresses)
         with self.lock:
             existing = self.urls.get(url)
             if existing is not None:
@@ -170,31 +179,48 @@ class Playlist:
             return key
 
     def rewrite(self, url, content):
-        def link(path):
-            return self.add(urljoin(url, path))
+        # Only the original playlist or an approved CDN can introduce a host.
+        # A segment server cannot pass that permission on to another network.
+        issuer = urlsplit(url).hostname
+        can_delegate = url in self.urls and (issuer == self.host or issuer in self.hosts or issuer.endswith(CDN_SUFFIXES))
+
+        def link(path, media_reference):
+            return self.add(urljoin(url, path), lambda host: can_delegate and media_reference)
+
         lines = []
+        media_pending = False
         for line in content.decode("utf-8-sig").splitlines():
             line = line.strip()
             if line.startswith("#"):
-                line = re.sub(r'URI="([^"]+)"', lambda m: 'URI="' + link(m[1]) + '"', line)
+                if line.startswith(("#EXTINF:", "#EXT-X-STREAM-INF:")):
+                    media_pending = True
+                resource = line.startswith(("#EXT-X-KEY:", "#EXT-X-MAP:", "#EXT-X-MEDIA:",
+                                            "#EXT-X-SESSION-KEY:", "#EXT-X-I-FRAME-STREAM-INF:"))
+                line = re.sub(r'URI="([^"]+)"', lambda m: 'URI="' + link(m[1], resource) + '"', line)
             elif line:
-                line = link(line)
+                line = link(line, media_pending)
+                media_pending = False
             lines.append(line)
         return ("\n".join(lines) + "\n").encode()
 
     def open(self, req):
         error = None
         cert_error = None
-        for proxy in [None, *self.proxies[:2]]:
+        host = urlsplit(req.full_url).hostname
+        addresses = self.addresses.get(host)
+        attempts = [(None, ip) for ip in addresses[:2]] if addresses else [(None, None)]
+        attempts.extend((p, addresses[0] if addresses else None) for p in self.proxies[:2])
+        for proxy, address in attempts:
             try:
                 # Proxy handlers can mutate a request. Each route needs a clean copy.
                 attempt = urllib.request.Request(req.full_url, headers=dict(req.header_items()))
                 with self.lock:
-                    opener = self._openers.get(proxy)
+                    opener = self._openers.get((proxy, address))
                 if opener is None:
-                    opener = HttpClient._make_opener(proxy, NoRedirect())
+                    opener = (MediaHTTPSHandler.opener(address, proxy) if address
+                              else HttpClient._make_opener(proxy, NoRedirect()))
                     with self.lock:
-                        self._openers.setdefault(proxy, opener)
+                        self._openers.setdefault((proxy, address), opener)
                 return opener.open(attempt, timeout=12)
             except urllib.error.HTTPError:
                 raise
@@ -300,13 +326,14 @@ class StreamSession:
         playlist = self.current()
         try:
             return playlist.fetch(key, byte_range)
-        except urllib.error.HTTPError as exc:
-            if exc.code not in (401, 403, 410):
+        except OSError as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code not in (401, 403, 404, 410, 502, 503, 504):
                 raise
             fresh = self.current(playlist)
             if fresh is playlist:
                 raise
-            exc.close()
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             return fresh.fetch(key, byte_range)
 
 
@@ -333,9 +360,14 @@ class Playback:
             if session and session[1] == owner:
                 table.pop(parts[2], None)
 
-    def prepare(self, client, source, url):
-        playlist = Playlist(dict(source, url=url), client.base, self.state.settings.proxy_urls(),
-                            trusted_hosts(self.host_file))
+    def prepare(self, client, source, url, sid, ep, post_index=None):
+        base = client.base
+
+        def confirm(host):
+            return self.state.routes.confirm_media_host(base, host, sid, ep, post_index) is True
+
+        playlist = Playlist(dict(source, url=url), base, self.state.settings.proxy_urls(),
+                            trusted_hosts(self.host_file), confirm)
         initial = playlist.fetch("0", None)
         if len(initial[0]) > 512 * 1024:
             raise HGCoreError("播放列表过长")
@@ -373,7 +405,7 @@ class Playback:
             failure = None
             for selected, url in choices:
                 try:
-                    playlist = self.prepare(client, source, url)
+                    playlist = self.prepare(client, source, url, sid, ep, post_index)
                     break
                 except (HGCoreError, OSError) as exc:
                     if failure is None:
@@ -389,7 +421,7 @@ class Playback:
             updated_url = (updated.get("lines") or {"main": updated["url"]}).get(selected)
             if not updated_url:
                 raise HGCoreError("线路已变更")
-            return self.prepare(client, updated, updated_url)
+            return self.prepare(client, updated, updated_url, sid, ep, post_index)
 
         session = StreamSession(playlist, renew)
         token = secrets.token_urlsafe(24)

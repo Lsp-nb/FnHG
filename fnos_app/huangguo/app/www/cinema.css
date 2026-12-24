@@ -28,17 +28,18 @@
   #stage.boosting #boost-hint use:first-of-type {animation-delay:-.34s}
 }
 #stage #play-start {z-index:47}
+#wake-retry {margin-top:8px;padding:6px 10px;font-size:13px;color:#ffda50;background:#ffffff0d;border:0;border-radius:8px}
 #stage.quiet #play-start svg {display:none}
 #stage #play-hint {z-index:45;isolation:isolate}
 #stage #screen {object-fit:contain}
 #stage.crop #screen {object-fit:cover}
-#stage #inline-bar {top:auto;height:auto;padding:40px var(--art-padding) 2px;overflow:visible;
+#stage #inline-bar {top:auto;height:auto;padding:40px var(--art-padding) 2px;overflow:visible;pointer-events:none;
   background:linear-gradient(transparent,rgba(4,5,10,.68) 67%,rgba(4,5,10,.83));transition:opacity .18s}
 #stage #inline-bar[hidden],#stage #art-drawer[hidden] {display:none}
 #stage.quiet #inline-bar,#stage.screen-locked #inline-bar,#stage.choosing #inline-bar {visibility:hidden;opacity:0}
-#stage .art-progress {border-radius:6px}
+#stage .art-progress {border-radius:6px;pointer-events:auto}
 #stage .art-progress-indicator {box-shadow:0 1px 4px #08090d40}
-#stage .art-controls {gap:5px;touch-action:manipulation}
+#stage .art-controls {gap:5px;touch-action:manipulation;pointer-events:auto}
 #stage .art-controls-left,#stage .art-controls-right {gap:8px;flex:none;margin:0}
 #stage .art-control {min-width:0;padding:0}
 #stage .art-controls button {height:100%;min-width:42px;font-size:14px;font-weight:600;white-space:nowrap}

@@ -5,11 +5,11 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urljoin, urlsplit
 
 from hg_common import DEFAULT_BASE, HGCoreError
 from hg_download import _atomic_write
-from hg_site import HttpClient
-from playback import Playlist, trusted_hosts
+from hg_site import HttpClient, _first_url
 
 GITHUB = "https://huangguotv.github.io"
 GITLAB = "https://gitlab.com"
@@ -70,6 +70,7 @@ class Routes:
         self.lock = threading.RLock()
         self.busy = ""
         self.pending_speed = False
+        self.refresh_after = 0
         self.warning = ""
         self.checked = 0
         self.video = {}
@@ -115,8 +116,16 @@ class Routes:
                     self.pending_speed = True
                 return False
             self.busy, self.warning = action, ""
+            if action == "refresh":
+                self.refresh_after = time.monotonic() + 300
         threading.Thread(target=self.run, args=(action,), daemon=True).start()
         return True
+
+    def recover(self):
+        # Concurrent player requests should trigger at most one background scan.
+        with self.lock:
+            if time.monotonic() >= self.refresh_after:
+                self.launch("refresh")
 
     def http(self, base):
         return HttpClient(base, proxies=self.state.settings.proxy_urls(), retries=0, timeout=5)
@@ -160,13 +169,48 @@ class Routes:
             pass
         return None
 
+    def confirm_media_host(self, site, host, sid, ep, post_index=None):
+        # Never use the editable custom URL as a second vote. Check the same
+        # episode on a different verified mirror without sending CDN credentials.
+        with self.lock:
+            if site not in self.sites:
+                return False
+            mirrors = [u for u in self.candidates() if u in self.sites and u != site]
+            mirrors.sort(key=lambda u: (not self.results.get(u), u in SEEDS))
+        if post_index is None:
+            path = f"/api/videos/{sid}/episodes/{ep}/playback"
+        else:
+            path = f"/api/posts/{sid}/playback"
+        for mirror in mirrors[:3]:
+            try:
+                http = self.http(mirror)
+                raw = http.request("POST", path, json_body={}, headers={"Accept": "application/json"},
+                                   max_bytes=512 << 10, allow_redirects=False, timeout=3)
+                data = HttpClient._parse_api(raw, path)
+                if post_index is None:
+                    streams = data.get("streams") or {}
+                    urls = [_first_url(streams.get(k)) for k in ("main", "hevc", "preview")]
+                    urls.append(data.get("video_url"))
+                else:
+                    urls = [item.get("url") for item in data.get("videos", [])
+                            if str(item.get("index")) == str(post_index)]
+                for value in urls:
+                    if not isinstance(value, str) or not value:
+                        continue
+                    parsed = urlsplit(urljoin(mirror + "/", value))
+                    if parsed.scheme == "https" and parsed.netloc.lower() in (host, host + ":443"):
+                        return True
+            except (HGCoreError, OSError, ValueError, TypeError, AttributeError):
+                continue
+        self.recover()
+        return False
+
     def test_video(self, site):
         items = site.rank("hot")
         if not items:
             raise HGCoreError("没有可检测的剧集")
         source = site.playback(items[0]["id"], 1)
-        pl = Playlist(source, site.base, self.state.settings.proxy_urls(),
-                      trusted_hosts(self.state.playback.host_file))
+        pl = self.state.playback.prepare(site, source, source["url"], items[0]["id"], 1)
         key = "0"
         for _ in range(3):
             data, mime, _ = pl.fetch(key, "bytes=0-1023" if key != "0" else None)

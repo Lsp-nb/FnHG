@@ -43,13 +43,13 @@
       }, true);
     })();
   </script>
-  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.1.1">
-  <link rel="preload" as="script" href="state.js?v=0.1.1">
-  <link rel="preload" as="script" href="app.js?v=0.1.1">
-  <link rel="stylesheet" href="style.css?v=0.1.1">
-  <link rel="stylesheet" href="browse.css?v=0.1.1">
-  <link rel="stylesheet" href="catalog.css?v=0.1.1">
-  <link rel="stylesheet" href="cinema.css?v=0.1.1">
+  <link rel="icon" type="image/svg+xml" href="fruit.svg?v=0.1.2">
+  <link rel="preload" as="script" href="state.js?v=0.1.2">
+  <link rel="preload" as="script" href="app.js?v=0.1.2">
+  <link rel="stylesheet" href="style.css?v=0.1.2">
+  <link rel="stylesheet" href="browse.css?v=0.1.2">
+  <link rel="stylesheet" href="catalog.css?v=0.1.2">
+  <link rel="stylesheet" href="cinema.css?v=0.1.2">
 </head>
 <body>
   <svg class="svg-sprite" aria-hidden="true">
@@ -99,7 +99,12 @@
     <symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5zm9 0h5v16h-5z"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4.9a2 2 0 0 1 3-1.7l12 7.1a2 2 0 0 1 0 3.4L9 20.8a2 2 0 0 1-3-1.7z"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-reels" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="5"/><path d="m10 9 5 3-5 3z"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 10h18M8 5l-3 5m9-5-3 5m9-5-3 5"/></symbol>
+    <symbol id="i-comic" viewBox="0 0 24 24"><path d="M4 7V3l5 3h6l5-3v4l1 6c1 10-19 10-18 0zM8 12v1m8-1v1m-5 2h2"/></symbol>
+    <symbol id="i-blog" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h4"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H15v-6H9v6H3Z"/></symbol>
     <symbol id="art-0" viewBox="0 0 180 240" preserveAspectRatio="xMidYMid slice">
       <circle cx="120" cy="115" r="37" fill="#fff4cf"/>
@@ -130,33 +135,45 @@
     <header class="site-head reel-head" id="site-head">
       <div class="topbar">
         <button class="site-brand" id="brand-home" aria-label="飞牛黄果首页">
-          <img src="fruit.svg?v=0.1.1" alt="" width="43" height="43">
-          <span><b>飞牛</b>黄果<small>fnOS Native</small></span>
+          <img src="fruit.svg?v=0.1.2" alt="" width="43" height="43">
+          <span>飞牛<b>黄果</b></span>
         </button>
         <nav id="tabs" aria-label="主导航">
-          <button class="tab active" data-tab="reels" aria-current="page">为你推荐</button>
-          <button class="tab" data-tab="search">首页</button>
-          <button class="tab" data-tab="module" data-channel="original">黄果原创</button>
-          <button class="tab" data-tab="module" data-channel="duanju">AI短剧</button>
-          <button class="tab" data-tab="module" data-channel="manju">AI漫剧</button>
-          <button class="tab" data-tab="topics">专题</button>
-          <button class="tab" data-tab="rank">排行榜</button>
-          <button class="tab" data-tab="module" data-channel="chigua" id="blog-link">博客</button>
+          <button class="tab active" data-tab="reels" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-reels"/></svg>为你推荐</button>
+          <button class="tab" data-tab="search"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>首页</button>
+          <button class="tab" data-tab="module" data-channel="original"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>黄果原创</button>
+          <button class="tab" data-tab="module" data-channel="duanju"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>AI短剧</button>
+          <button class="tab" data-tab="module" data-channel="manju"><svg class="icon" aria-hidden="true"><use href="#i-comic"/></svg>AI漫剧</button>
+          <button class="tab" data-tab="topics"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg>专题</button>
+          <button class="tab" data-tab="rank"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>排行榜</button>
+          <button class="tab" data-tab="module" data-channel="chigua" id="blog-link"><svg class="icon" aria-hidden="true"><use href="#i-blog"/></svg>博客</button>
           <button id="blog-toggle" aria-label="展开博客子菜单" aria-expanded="false" aria-controls="blog-options"><svg class="icon"><use href="#i-arrow"/></svg></button>
-          <button id="tasks-link">下载任务</button>
+          <button id="tasks-link"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>下载任务</button>
         </nav>
+        <div id="home-tools" role="group" aria-label="页面快捷操作">
+          <button type="button" id="page-back" hidden aria-label="返回上一页" title="返回上一页">
+            <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>
+            <span>返回上页</span>
+          </button>
+          <button type="button" id="to-top" aria-label="回到顶部" title="回到顶部">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14M12 21V8m-6 6 6-6 6 6"/></svg>
+            <span>回到顶部</span>
+          </button>
+        </div>
+        <button class="head-action" id="recently-seen" aria-controls="panel-personal" title="观看历史"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>历史</button>
+        <button class="head-action" id="head-collects" aria-controls="panel-personal" title="我的收藏"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg>收藏</button>
         <div id="blog-options" hidden>
           <button data-view="gossip">黑料吃瓜</button>
           <button data-view="reviews">短剧剧评</button>
         </div>
         <button class="channel-toggle" aria-label="展开频道" aria-controls="tabs" aria-expanded="false"><svg class="icon"><use href="#i-arrow"/></svg></button>
-        <button id="quick-menu" type="button" aria-controls="quick-panel" aria-expanded="false" aria-label="功能菜单" title="功能菜单"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>功能菜单</span></button>
+        <button id="quick-menu" type="button" aria-controls="quick-panel" aria-expanded="false" aria-label="功能菜单" title="功能菜单"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>更多</span></button>
         <button id="refresh-status" class="icon-btn" type="button" aria-label="刷新当前页" title="刷新当前页"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-        <button id="quick-search" aria-label="搜索剧名" aria-expanded="false" aria-controls="site-search"><svg class="icon"><use href="#i-search"/></svg><span>搜索短剧</span></button>
+        <button id="quick-search" aria-label="搜索剧名" aria-expanded="false" aria-controls="site-search"><svg class="icon"><use href="#i-search"/></svg><span>搜索短剧、漫剧</span></button>
         <div id="site-search" role="search">
           <div class="query-box">
-            <input id="search-input" type="search" aria-label="搜索剧名" placeholder="搜索短剧" autocomplete="off" maxlength="200">
-            <button id="search-btn" aria-label="搜索"><svg class="icon"><use href="#i-search"/></svg></button>
+            <input id="search-input" type="search" aria-label="搜索剧名" aria-keyshortcuts="/" title="按 / 搜索" placeholder="搜索短剧、漫剧或关键词" enterkeyhint="search" autocomplete="off" maxlength="200">
+            <button id="search-btn" aria-label="搜索"><svg class="icon"><use href="#i-search"/></svg><span>搜索</span></button>
           </div>
           <button id="search-close" aria-label="收起搜索">取消</button>
           <div id="suggestions" hidden>
@@ -174,6 +191,7 @@
       <div id="quick-collection">
         <button id="quick-downloaded"><svg class="nav-icon"><use href="#i-down"/></svg>已下载</button>
         <button id="quick-history"><svg class="nav-icon"><use href="#i-clock"/></svg>历史记录</button>
+        <button id="quick-collects"><svg class="nav-icon"><use href="#i-star"/></svg>我的收藏</button>
         <button class="tab" data-tab="recent"><svg class="nav-icon"><use href="#i-chart"/></svg>最近上新</button>
         <button class="tab" data-tab="library"><svg class="nav-icon"><use href="#i-library"/></svg>本地库</button>
       </div>
@@ -190,16 +208,9 @@
             <div class="loading" role="status" id="startup">正在打开飞牛黄果…</div>
           </div>
           <button id="reel-setup" hidden>设置下载目录</button>
-          <nav id="reel-nav" aria-label="短剧导航">
-            <button id="reel-refresh" aria-current="page" aria-label="推荐，换一批"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>推荐</button>
-            <button class="go-home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>首页</button>
-            <button id="reel-rank"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>排行</button>
-            <button id="reel-mine"><svg class="icon" aria-hidden="true"><use href="#i-profile"/></svg>我的</button>
-          </nav>
         </section>
         <section class="panel" id="panel-personal" aria-labelledby="personal-title">
           <div class="member-heading">
-            <button id="personal-back" aria-label="返回上一页" title="返回上一页"><svg class="icon"><use href="#i-arrow"/></svg></button>
             <h2 id="personal-title">我的记录</h2>
             <button id="member-manage" aria-expanded="false" aria-controls="member-batch">管理</button>
           </div>
@@ -243,7 +254,6 @@
         <section class="panel" id="panel-search" data-mode="home">
           <div class="panel-head">
             <div>
-              <button class="icon-btn" id="browse-back" aria-label="返回首页" hidden><svg class="icon"><use href="#i-arrow"/></svg></button>
               <h2 id="browse-title">首页</h2>
               <span id="browse-count"></span>
             </div>
@@ -275,16 +285,10 @@
             </div>
           </section>
           <div id="home-feed" hidden>
-            <div class="home-notice" role="region" aria-label="飞牛黄果公告">
-              <strong><svg class="icon"><use href="#i-bell"/></svg>公告</strong>
-              <div tabindex="0"><span>
-                <span>欢迎使用飞牛黄果，祝你追剧愉快！</span>
-                <span>点右上角人像图标，在「历史记录」里接着看。</span>
-                <span>长按画面加速，下滑锁定倍速，上滑恢复。</span>
-                <span>推荐预览单击播放或暂停。完整播放器单击显隐控件，双击播放或暂停，左右拖动调整进度。</span>
-                <span class="nas-only">下载到 NAS 的剧集可以在「功能菜单」里的「已下载」中找到。</span>
-              </span></div>
-            </div>
+            <section id="continue-section" hidden aria-label="继续观看">
+              <div class="shelf-head"><h2>继续观看</h2><button id="all-history">全部历史<i aria-hidden="true"></i></button></div>
+              <div id="continue-list"></div>
+            </section>
             <div id="tag-strip" hidden><h2>热门标签</h2><div id="hot-tags"></div></div>
             <div id="home-sections"></div>
           </div>
@@ -300,10 +304,8 @@
         </section>
 
         <section class="panel site-list" id="panel-module">
-          <div class="breadcrumbs"><button class="go-home">首页</button> / <span id="channel-crumb"></span></div>
-          <div class="channel-heading"><h2 id="channel-name"></h2><p id="channel-intro"></p></div>
+          <div class="channel-heading"><h2 id="channel-name"></h2></div>
           <div id="channel-tabs" class="catalog-tabs"></div>
-          <h3 class="list-title" id="channel-title"></h3>
           <div id="module-results" class="grid"></div>
           <nav id="module-pages" class="catalog-pages" aria-label="栏目翻页" hidden></nav>
         </section>
@@ -327,7 +329,6 @@
         <section class="panel site-list" id="panel-topics">
           <div class="breadcrumbs"><button class="go-home">首页</button> / 专题</div>
           <div class="topic-heading">
-            <button id="topics-back" class="ghost hidden">返回专辑</button>
             <h2 id="topic-title">AI成人短剧专题</h2>
             <p id="topic-summary">按题材浏览短剧和漫剧专辑</p>
           </div>
@@ -496,16 +497,13 @@
           </div>
         </section>
       </div>
-      <div id="home-tools" role="group" aria-label="页面快捷操作">
-        <button type="button" id="recently-seen" aria-controls="panel-personal" title="最近浏览">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4.25 4.25"/></svg>
-          <span>最近浏览</span>
-        </button>
-        <button type="button" id="to-top" title="回到顶部">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 20V3.5m-8 8 8-8 8 8"/></svg>
-          <span>回到顶部</span>
-        </button>
-      </div>
+      <nav id="reel-nav" aria-label="底部导航">
+        <button id="reel-back" hidden aria-label="返回上一页"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>返回</button>
+        <button id="reel-refresh" aria-current="page" aria-label="推荐，换一批"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>推荐</button>
+        <button class="go-home" id="dock-home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>首页</button>
+        <button id="reel-rank"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>排行</button>
+        <button id="reel-mine"><svg class="icon" aria-hidden="true"><use href="#i-profile"/></svg>我的</button>
+      </nav>
     </main>
   </div>
 
@@ -548,17 +546,17 @@
         });
       }
       // Start browsing without waiting for the player bundles or the fnOS SDK.
-      load("state.js?v=0.1.1", () => typeof createPageState === "function")
-        .then(() => load("app.js?v=0.1.1", () => !startup.isConnected))
+      load("state.js?v=0.1.2", () => typeof createPageState === "function")
+        .then(() => load("app.js?v=0.1.2", () => !startup.isConnected))
         .catch(recovery).finally(() => clearTimeout(watchdog));
-      window.hgAccessReady = load("fn-access.js?v=0.1.1", () => !!window.FnAccess).catch(() => {});
+      window.hgAccessReady = load("fn-access.js?v=0.1.2", () => !!window.FnAccess).catch(() => {});
       window.hgPlayerReady = Promise.all([
-        load("inline.js?v=0.1.1", () => typeof InlineMovie === "function"),
-        load("orientation.js?v=0.1.1", () => typeof phoneTurn === "function"),
+        load("inline.js?v=0.1.2", () => typeof InlineMovie === "function"),
+        load("orientation.js?v=0.1.2", () => typeof phoneTurn === "function"),
         load("hls.min.js?v=1.6.15", () => !!window.Hls),
-        load("player.js?v=0.1.1", () => typeof mountPlayer === "function"),
+        load("player.js?v=0.1.2", () => typeof mountPlayer === "function"),
         load("artplayer.min.js?v=5.4.0", () => !!window.Artplayer)
-          .then(() => load("art-bridge.js?v=0.1.1", () => typeof mountArt === "function"))
+          .then(() => load("art-bridge.js?v=0.1.2", () => typeof mountArt === "function"))
       ]).then(() => true, () => false);
     })();
   </script>

@@ -267,7 +267,8 @@ class InlineMovie extends EventTarget {
     if (!this.ctx || !this.picture || document.hidden) return;
     const id = this.serial;
     const resume = !this.muted && InlineMovie.unlock();
-    if (resume) await Promise.race([resume, new Promise(resolve=>setTimeout(resolve,350))]);
+    // The shared audio clock can still be resuming after a page transition.
+    if (resume) await Promise.race([resume, new Promise(resolve=>setTimeout(resolve,1000))]);
     if (id !== this.serial || document.hidden) return;
     if (!this.muted && this.ctx.state !== "running") throw new DOMException("Tap to play","NotAllowedError");
     if (!this.paused) return;

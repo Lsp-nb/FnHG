@@ -96,8 +96,6 @@ html .job .log-toggle:hover {color:var(--text);background:var(--surface-3)}
   html .theater {padding:12px}
 }
 
-#browse-back[hidden] {display:none}
-#browse-back svg {transform:rotate(180deg)}
 body:has(#modal:not(.hidden)) {overflow:hidden}
 .loading::before {content:"";display:inline-block;width:13px;height:13px;vertical-align:-3px;margin-right:10px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--blue);animation:load-spin .8s linear infinite}
 @keyframes load-spin {to {transform:rotate(360deg)}}

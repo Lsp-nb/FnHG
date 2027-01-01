@@ -99,6 +99,7 @@
   function resetPlayer() {
     if (disposePlayer) {
       disposePlayer();
+      renderContinue();
       $$(".drama").forEach(updateResume);
     }
     disposePlayer = null;
@@ -121,8 +122,7 @@
   }
 
   function closeModal() {
-    const fromReels = state.tab === "reels" && !$("#modal").classList.contains("hidden");
-    const fromRecords = state.tab === "personal" && !$("#modal").classList.contains("hidden");
+    modalRoute = null;
     resetPlayer();
     state.modalRequest++;
     $("#modal").classList.add("hidden");
@@ -131,27 +131,136 @@
     $(".app-shell").inert = false;
     returnFocus?.focus?.({preventScroll:true});
     returnFocus = null;
-    if (fromRecords) personalPage.load();
-    if (fromReels) {
-      $("#site-head").classList.add("reel-head");
-      // Navigation may close the modal and switch panels in the same event.
-      const request = state.modalRequest;
-      Promise.resolve().then(() => {
-        if (state.tab === "reels" && request === state.modalRequest) reels.resume();
-      });
+  }
+
+  let modalRoute = null, restoring = false, navigationId = 0;
+  let renderedQuery, renderedHome;
+  const navigation = createPageHistory(captureView, restoreView, visible => {
+    $("#page-back").hidden = !visible;
+    $("#reel-back").hidden = !visible;
+  });
+  function visit(...key) {
+    if (restoring) return;
+    ++navigationId;
+    return navigation.push(...key);
+  }
+  function captureView() {
+    if (modalRoute) {
+      const video = $("#screen");
+      const episode = Number($('#episodes [aria-pressed="true"]')?.textContent);
+      const position = video && Number.isFinite(video.duration) ? {
+        time:video.currentTime, paused:video.paused, muted:video.muted
+      } : null;
+      return {modal:{...modalRoute, position:position || modalRoute.position, episode:episode || modalRoute.episode,
+        scroll:$(".modal-card").scrollTop, line:$("#play-line")?.value, autoNext:$("#auto-next")?.checked,
+        episodesTop:$("#episodes")?.scrollTop, download:!!$(".watch-download")?.open,
+        eps:$("#dl-eps")?.value, cover:$("#dl-cover")?.checked,
+        postIndex:$("#stage")?.closest?.(".post-video")?.dataset.index}};
+    }
+    const {tab,browseMode,query,channel,channelView,modulePage,tagName,tagSlug,rankType,
+      topicSlug,topicTitle,topicPage,jobFilter,recentLimit,libraryQuery} = state;
+    return {
+      page:{tab,browseMode,query,channel,channelView,modulePage,tagName,tagSlug,rankType,
+        topicSlug,topicTitle,topicPage,jobFilter,recentLimit,libraryQuery},
+      scroll:document.documentElement.scrollTop, tabs:$("#tabs").scrollLeft,
+      shelf:$("#continue-list").scrollLeft, shelfHeight:$("#continue-section").offsetHeight,
+      tags:$("#hot-tags").scrollLeft, feature:state.featureIndex,
+      member:tab === "personal" ? personalPage.position() : null,
+      reel:tab === "reels" ? reels.position() : null,
+      home:tab === "search" && browseMode === "home" ? renderedHome : null,
+      random:tab === "module" && channelView === "random" ? state.randomList : null
+    };
+  }
+
+  function startModal(kind, id, options) {
+    // A second selection during loading replaces the pending request. Once the
+    // player is open, a link in its header is a new step in the same history.
+    const base = modalRoute?.base || visit(kind,id);
+    if (modalRoute && $(".modal-card").classList.contains("theater")) visit(kind,id);
+    modalRoute = {kind,id,base,...options};
+  }
+
+  async function restoreView(saved) {
+    const token = ++navigationId;
+    const view = saved.modal?.base || saved;
+    const {tab,topicSlug,topicTitle,browseMode,query} = view.page;
+    const samePanel = modalRoute?.base === view;
+    const retainedSearch = $("#panel-search").dataset.mode === browseMode && $("#search-results").dataset.loaded &&
+      (browseMode !== "query" || renderedQuery === query) && (browseMode !== "home" || renderedHome === view.home);
+    refreshing?.cancel();
+    closeQuick(); closeBlog(); closeSearch(); expandChannels(false);
+    if (modalRoute) closeModal();
+    if (!samePanel) ++state.listRequest;
+    Object.assign(state,view.page);
+    updateTabs(tab);
+    $$(".panel").forEach(p => p.classList.toggle("active",p.id === "panel-" + tab));
+    if (tab === "personal") personalPage.restore(view.member);
+    if (tab === "recent") $("#recent-limit").value = state.recentLimit;
+    if (tab === "library") {
+      [$("#lib-input").value,$("#lib-module").value,$("#lib-score").value] = state.libraryQuery;
+    }
+    if (tab === "search") $("#search-input").value = browseMode === "query" ? query[3] : "";
+    let loading;
+    restoring = true;
+    try {
+      if (tab === "reels") {
+        if (!saved.modal) loading = reels.restore(view.reel);
+      } else if (tab === "search" && !retainedSearch && view.home) {
+        loading = browse(false,false,view.home);
+      } else if (tab === "module" && view.random) {
+        loading = loadModule(view.random);
+      } else if ((!samePanel || tab === "personal") && !(tab === "search" && retainedSearch)) {
+        loading = reloadPanel(tab,topicSlug ? {slug:topicSlug,title:topicTitle} : null);
+      }
+      if (saved.modal) {
+        const m = modalRoute = saved.modal;
+        const options = {restore:m.position,muted:m.position?.muted ?? m.muted,line:m.line,autoNext:m.autoNext};
+        loading = Promise.all([loading,m.kind === "post" ? openPost(m.id,m) :
+          openDetail(m.id,!!m.position || m.autoplay,m.download,m.disk,m.episode || m.startEpisode,options)]);
+      }
+    } finally { restoring = false; }
+    await loading;
+    if (token !== navigationId) return;
+    if (tab === "search" && browseMode === "home") {
+      if (state.featured.length && view.feature !== state.featureIndex) showFeature(view.feature);
+      $("#hot-tags").scrollLeft = view.tags;
+      $("#continue-list").scrollLeft = view.shelf;
+    }
+    $("#tabs").scrollLeft = view.tabs;
+    // A first play (or clearing history) can add or remove a shelf above the saved row.
+    const shift = tab === "search" && browseMode === "home" && view.scroll > $("#spotlight").offsetHeight
+      ? $("#continue-section").offsetHeight - view.shelfHeight : 0;
+    document.documentElement.scrollTop = view.scroll + shift;
+    if (saved.modal) {
+      const m = saved.modal;
+      if ($("#episodes")) $("#episodes").scrollTop = m.episodesTop;
+      if ($("#dl-eps") && m.eps != null) $("#dl-eps").value = m.eps;
+      if ($("#dl-cover") && m.cover != null) $("#dl-cover").checked = m.cover;
+      $(".modal-card").scrollTop = m.scroll;
     }
   }
 
-  function setTab(tab, topic) {
+  function setTab(tab, topic, changes = {}) {
     if (!isAdmin && ["library", "settings", "jobs"].includes(tab)) return;
-    if ($(".modal-card").classList.contains("theater")) closeModal();
+    if (tab === "search") visit(tab,"home");
+    else if (tab === "module") visit(tab,changes.channel,changes.channelView,changes.modulePage,changes.tagSlug);
+    else if (tab === "rank") visit(tab,changes.rankType || state.rankType || "hot");
+    else if (tab === "topics") visit(tab,topic?.slug || "",topic?.page || 1);
+    else if (tab === "personal") {
+      const {section,page,query} = personalPage.position();
+      visit(tab,changes.section || section,changes.section ? 1 : page,changes.section ? "" : query);
+    }
+    else visit(tab);
+    if (modalRoute) closeModal();
+    if (tab === "personal" && changes.section) personalPage.choose(changes.section);
+    if (tab === "module" || tab === "rank") Object.assign(state, changes);
     closeBlog();
     closeQuick();
     expandChannels(false);
     closeSearch();
     document.documentElement.scrollTop = 0;
     if (tab === "search" && (state.tab === tab || state.browseMode !== "home")) return browse(false);
-    if (tab === "topics") state.topicPage = 1;
+    if (tab === "topics") state.topicPage = topic?.page || 1;
     if (state.tab !== tab) {
       if (refreshing) refreshing.cancel();
       state.listRequest++;
@@ -164,6 +273,7 @@
 
   function updateTabs(tab) {
     $("#site-head").classList.toggle("reel-head",tab === "reels");
+    $("#quick-search span").textContent = tab === "search" && state.browseMode === "query" ? state.query[3] || "搜索短剧、漫剧" : "搜索短剧、漫剧";
     if (tab !== "reels") reels.stop();
     $("#personal-button").setAttribute("aria-current",tab === "personal" ? "page" : "false");
     if (tab !== "personal") personalPage.leave();
@@ -172,7 +282,19 @@
       b.classList.toggle("active", active);
       b.setAttribute("aria-current", active ? "page" : "false");
     });
+    const dock = tab === "reels" ? "reel-refresh" : tab === "rank" ? "reel-rank" :
+      tab === "personal" ? "reel-mine" : "dock-home";
+    for (const id of ["dock-home","reel-refresh","reel-rank","reel-mine"]) {
+      $("#"+id).setAttribute("aria-current", id === dock ? "page" : "false");
+    }
+    $("#reel-refresh").setAttribute("aria-label",tab === "reels" ? "推荐，换一批" : "为你推荐");
+    $("#tasks-link").classList.toggle("active",tab === "jobs");
     const nav = $("#tabs"), selected = $(".active",nav);
+    if (selected && !mobileLayout?.matches && nav.scrollHeight > nav.clientHeight) {
+      const top = selected.offsetTop, bottom = top + selected.offsetHeight;
+      if (top < nav.scrollTop) nav.scrollTop = top;
+      else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
+    }
     if (selected && nav.scrollWidth > nav.clientWidth) {
       const left = selected.getBoundingClientRect().left - nav.getBoundingClientRect().left;
       if (left < 0 || left + selected.offsetWidth > nav.clientWidth) {
@@ -183,7 +305,7 @@
 
   function showPanel(tab, topic) {
     $$(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + tab));
-    if (tab === "search" && $("#search-results").dataset.loaded) return;
+    if (tab === "search" && $("#panel-search").dataset.mode === state.browseMode && $("#search-results").dataset.loaded) return;
     return reloadPanel(tab, topic);
   }
 
@@ -196,7 +318,7 @@
       case "rank": return loadRank();
       case "module": return loadModule();
       case "recent": return loadRecent();
-      case "topics": return topic ? loadTopic(topic.slug, topic.title, state.topicPage) : loadTopics(state.topicPage);
+      case "topics": return topic?.slug ? loadTopic(topic.slug, topic.title, state.topicPage) : loadTopics(state.topicPage);
       case "personal": return personalPage.load();
       case "library": return loadLibrary();
       case "jobs": return loadJobs();
@@ -315,6 +437,29 @@
   }
 
   const resumes = new Map();
+  // Keep personal data out of the shared and persistent home feed cache.
+  let continued = [];
+  function renderContinue() {
+    const list = $("#continue-list"), left = list.scrollLeft;
+    list.innerHTML = "";
+    let count = 0;
+    for (const item of continued) {
+      const id = String(item.id), saved = resumes.get(id);
+      if (!saved?.time || saved.finished || !saved.ep) continue;
+      const title = item.title || "ID " + id;
+      const button = document.createElement("button");
+      button.innerHTML = coverHtml(item.cover,title,"",posterUrl(item)) +
+        '<span><b>' + esc(title) + '</b><small>第 ' + esc(saved.ep) + ' 集 · ' + clock(saved.time) +
+        '</small></span><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>';
+      button.onclick = () => openDetail(item.id,true,false,item.disk,saved.ep,{start:saved});
+      list.appendChild(button);
+      if (++count === 6) break;
+    }
+    $("#continue-section").hidden = !count;
+    list.scrollLeft = left;
+    attachCoverFallback(list);
+  }
+  const clock = n => Math.floor(n / 60) + ":" + String(Math.floor(n % 60)).padStart(2,"0");
   let historyWrite = Promise.resolve(), reactionWrite = Promise.resolve(), resumeRevision = 0;
   async function loadResumes() {
     const revision = ++resumeRevision;
@@ -325,6 +470,13 @@
       resumes.clear();
       for (const row of data) resumes.set(String(row.id),row);
       $$(".drama").forEach(updateResume);
+      continued = [];
+      renderContinue();
+      if (!resumes.size) return;
+      const {items} = await personal("history?page=1");
+      if (revision !== resumeRevision) return;
+      continued = items.filter(item => item.type === "video" && resumes.has(String(item.id)));
+      renderContinue();
     } catch {} // A temporarily unavailable history must not block the catalogue.
   }
   function rememberView(item) {
@@ -334,7 +486,12 @@
     };
     queue(async () => { visit = await personal("view",item); });
     return progress => {
-      if (item.type === "video") { ++resumeRevision; resumes.set(String(item.id),progress); }
+      if (item.type === "video") {
+        ++resumeRevision;
+        const id = String(item.id);
+        resumes.set(id,progress);
+        if (continued[0] !== item) continued = [item,...continued.filter(row => String(row.id) !== id).slice(0,19)];
+      }
       queue(() => visit && personal("progress",{type:item.type,id:item.id,visit,...progress}));
     };
   }
@@ -385,7 +542,8 @@
     closeQuick();
     closeSearch();
     const options = $("#blog-options");
-    options.style.left = $("#blog-link").offsetLeft - 12 + "px";
+    const link = $("#blog-link").getBoundingClientRect();
+    options.style.top = Math.min(link.top,window.innerHeight - 110) + "px";
     options.hidden = false;
     $("#blog-toggle").setAttribute("aria-expanded","true");
   }
@@ -430,13 +588,14 @@
     const names = {history:"历史记录",likes:"我的喜欢",collects:"我的收藏"};
     const actions = {history:"删除",likes:"取消喜欢",collects:"取消收藏"};
     const selected = new Set();
-    let section = "history", page = 1, query = "", sequence = 0, previous, timer, rows = [];
-    const clock = n => Math.floor(n / 60) + ":" + String(n % 60).padStart(2,"0");
+    let section = "history", page = 1, query = "", sequence = 0, timer, rows = [];
     function forgetResume(items) {
       ++resumeRevision;
       if (!items) resumes.clear();
       else for (const item of items) if (item.type !== "post") resumes.delete(String(item.id));
+      continued = continued.filter(row => resumes.has(String(row.id)));
       $$(".drama").forEach(updateResume);
+      renderContinue();
     }
     function paintSelection() {
       all.textContent = selected.size === rows.length ? "取消全选" : "全选本页";
@@ -516,7 +675,12 @@
       } catch (e) { toast(e.message,true); }
       finally { button.disabled = false; }
     }
-    function go(n) {
+    function go(n, next = section, term = query) {
+      if (next !== section || n !== page || term !== query) visit("personal",next,n,term);
+      if (next !== section) choose(next);
+      page = n;
+      search.value = query = term;
+      reset.hidden = !term;
       document.documentElement.scrollTop = 0;
       return load(n);
     }
@@ -603,9 +767,8 @@
     }
     function find() {
       if (state.tab !== "personal") return;
-      query = search.value.trim();
       reset.hidden = !search.value;
-      go(1);
+      go(1,section,search.value.trim());
     }
     search.addEventListener("input",e => {
       clearTimeout(timer);
@@ -623,7 +786,7 @@
         if (Number.isInteger(n) && n >= 1 && n <= Number(input.max)) { input.blur?.(); go(n); }
       });
     }
-    tabs.forEach(tab => tab.addEventListener("click", () => { choose(tab.dataset.section); go(1); }));
+    tabs.forEach(tab => tab.addEventListener("click", () => go(1,tab.dataset.section,"")));
     $("#member-prev").addEventListener("click", () => go(page-1));
     $("#member-next").addEventListener("click", () => go(page+1));
     manage.addEventListener("click",() => editing(batch.hidden));
@@ -634,27 +797,19 @@
       paintSelection();
     });
     remove.addEventListener("click",() => eraseItems([...selected],remove));
-    for (const id of ["personal-button","reel-mine","recently-seen","quick-history"]) {
+    for (const id of ["personal-button","reel-mine","recently-seen","quick-history","all-history","head-collects","quick-collects"]) {
       $("#"+id).addEventListener("click", () => {
-        if (state.tab !== "personal") previous = {tab:state.tab,scroll:document.documentElement.scrollTop};
-        if (id === "recently-seen" || id === "quick-history") choose("history");
-        setTab("personal");
+        const section = id.endsWith("-collects") ? "collects" : id === "recently-seen" || id.endsWith("-history") ? "history" : "";
+        setTab("personal",null,section ? {section} : {});
       });
     }
-    $("#personal-back").addEventListener("click", () => {
-      if (!previous) return setTab("search");
-      const {tab,scroll} = previous;
-      previous = null;
-      if (refreshing) refreshing.cancel();
-      closeQuick(); closeSearch(); expandChannels(false);
-      state.tab = tab;
-      updateTabs(tab);
-      const topic = tab === "topics" && state.topicSlug ? {slug:state.topicSlug,title:state.topicTitle} : null;
-      Promise.resolve(showPanel(tab,topic)).then(() => {
-        if (state.tab === tab) document.documentElement.scrollTop = scroll;
-      });
-    });
-    return {load,leave() { ++sequence; clearTimeout(timer); search.value = query; reset.hidden = !query; }};
+    return {load, choose, position:() => ({section,page,query}),
+      restore(saved) {
+        ({section,page,query} = saved);
+        search.value = query;
+        reset.hidden = !query;
+      },
+      leave() { ++sequence; clearTimeout(timer); search.value = query; reset.hidden = !query; }};
   }
 
   function bindCatalog() {
@@ -690,7 +845,8 @@
     });
     for (const id of ["dismiss-search", "search-close"]) $("#" + id).addEventListener("click", closeSearch);
     $("#to-top").addEventListener("click", () => {
-      (document.scrollingElement || document.documentElement).scrollTo({top:0, behavior:reducedMotion?.matches ? "instant" : "smooth"});
+      const target = document.scrollingElement || document.documentElement;
+      target.scrollTo({top:0, behavior:reducedMotion?.matches ? "instant" : "smooth"});
     });
     document.addEventListener("pointerdown", e => {
       if (!blog.contains(e.target) && !$("#blog-toggle").contains(e.target)) closeBlog();
@@ -699,56 +855,43 @@
       if (!$("#site-head").contains(e.target)) expandChannels(false);
     });
     document.addEventListener("keydown", e => {
+      if (e.key === "/" && !mobileLayout?.matches && !e.ctrlKey && !e.altKey && !e.metaKey &&
+          !e.isComposing && !e.target.isContentEditable && !e.target.closest("input,textarea,select,dialog") &&
+          !document.fullscreenElement && !$("#wide-player") && !$(".app-shell").inert) {
+        e.preventDefault();
+        $("#search-input").focus({preventScroll:true});
+        $("#search-input").select();
+        return;
+      }
       if (e.key !== "Escape") return;
-      const hadMenu = !blog.hidden || !quickPanel.hidden || $("#site-head").classList.contains("channels-open")
-        || $("#site-search").classList.contains("open") || !$("#suggestions").hidden;
+      const hadMenu = !blog.hidden || !quickPanel.hidden || $("#tabs").classList.contains("expanded")
+        || $("#site-head").classList.contains("search-open") || !$("#suggestions").hidden;
       closeBlog();
       if (!quickPanel.hidden) quickButton.focus({preventScroll:true});
       closeQuick();
       expandChannels(false);
       closeSearch();
       if (!hadMenu && !$("#modal").classList.contains("hidden") && !document.fullscreenElement && !$("#wide-player")) {
-        closeModal();
+        navigation.back();
       }
     });
-    let resizeTimer;
-    globalThis.addEventListener?.("resize", () => {
-      closeQuick();
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(layoutNotice, 120);
-    });
+    globalThis.addEventListener?.("resize", () => { closeQuick(); closeBlog(); });
+    $("#tabs").addEventListener("scroll",closeBlog,{passive:true});
     const siteHead = $("#site-head");
-    globalThis.addEventListener?.("scroll", () => siteHead.classList.toggle("scrolled", globalThis.scrollY > 20), {passive:true});
+    globalThis.addEventListener?.("scroll", () => siteHead.classList.toggle("scrolled", globalThis.scrollY > globalThis.innerHeight), {passive:true});
     mobileLayout?.addEventListener?.("change", () => {
       closeBlog();
       closeSearch();
       expandChannels(false);
       if (state.browseMode === "home") setFeatured(desktopPicks, mobilePicks);
     });
-    const tags = $("#hot-tags");
-    tags.addEventListener("wheel", e => {
-      if (e.deltaX || !e.deltaY || e.ctrlKey) return;
-      const left = tags.scrollLeft;
-      tags.scrollLeft += e.deltaY;
-      if (left !== tags.scrollLeft) e.preventDefault();
-    }, {passive:false});
-  }
-
-  function layoutNotice() {
-    const line = $(".home-notice span");
-    if (!line?.parentElement) return;
-    const viewport = line.parentElement;
-    viewport.querySelector(".notice-copy")?.remove();
-    line.classList.remove("ticker");
-    const distance = line.scrollWidth;
-    const animate = distance > viewport.clientWidth && !reducedMotion?.matches;
-    line.classList.toggle("ticker", animate);
-    line.style.setProperty("--duration", Math.max(10,distance / 30) + "s");
-    if (animate) {
-      const copy = line.cloneNode(true);
-      copy.classList.add("notice-copy");
-      copy.setAttribute("aria-hidden","true");
-      viewport.appendChild(copy);
+    for (const row of [$("#hot-tags"),$("#continue-list")]) {
+      row.addEventListener("wheel", e => {
+        if (e.deltaX || !e.deltaY || e.ctrlKey) return;
+        const left = row.scrollLeft;
+        row.scrollLeft += e.deltaY;
+        if (left !== row.scrollLeft) e.preventDefault();
+      }, {passive:false});
     }
   }
 
@@ -796,7 +939,7 @@
     }).join("");
     attachCoverFallback(art);
     $("#feature-title").textContent = title;
-    $("#feature-rank").textContent = item.kicker || "黄果短剧·AI短剧与原创短剧在线观看";
+    $("#feature-rank").textContent = item.kicker || "精选推荐";
     const tags = tagsOf(item).slice(0,2);
     $("#feature-meta").textContent = item.subtitle || [...tags, episodeText(item)].filter(Boolean).join(" · ");
     $("#feature-stats").innerHTML = (Number(item.score) > 0 ? "<b>★ " + Number(item.score).toFixed(1) + "</b>" : "") +
@@ -813,7 +956,7 @@
     Array.from(dots.children).forEach((dot, n) => {
       const active = n === state.featureIndex;
       dot.setAttribute("aria-pressed", String(active));
-      if (active && !mobile && dots.clientWidth) {
+      if (active && dots.clientWidth) {
         const left = dot.offsetLeft;
         if (left < dots.scrollLeft + 3 || left + dot.offsetWidth > dots.scrollLeft + dots.clientWidth - 3) {
           dots.scrollTo({left:left - (dots.clientWidth - dot.offsetWidth) / 2, behavior:reducedMotion?.matches ? "instant" : "smooth"});
@@ -1123,6 +1266,7 @@
   }
 
   function clearHome() {
+    renderedHome = null;
     $("#home-feed").hidden = true;
     $("#home-sections").innerHTML = "";
     $("#hot-tags").innerHTML = "";
@@ -1200,15 +1344,12 @@
         state.tab === "search" && state.browseMode === "home" && !disposePlayer) loadHome($("#search-results"));
   }
 
-  function channel(key, view = "") {
-    state.channel = key;
-    state.channelView = view || (["duanju","manju"].includes(key) ? "hot" : "");
-    state.modulePage = 1;
-    setTab("module");
+  function channel(key, view = "", page = 1, tag = {}) {
+    const channelView = view || (["duanju","manju"].includes(key) ? "hot" : "");
+    setTab("module",null,{channel:key,channelView,modulePage:page,...tag});
   }
   function ranking(type) {
-    state.rankType = type;
-    setTab("rank");
+    setTab("rank",null,{rankType:type});
   }
   function homeShelf({title, target, kind, items}) {
     if (!items?.length) return;
@@ -1236,7 +1377,7 @@
     grid.className = "grid catalog-grid";
     if (kind === "topic") {
       grid.classList.add("topic-grid");
-      for (const topic of items) grid.appendChild(topicCard(topic, true));
+      for (const topic of items) grid.appendChild(topicCard(topic));
     } else if (kind === "image") {
       grid.classList.add("home-posts");
       renderPosts(items, grid);
@@ -1252,6 +1393,7 @@
     const request = state.listRequest;
     const first = Array.isArray(feed?.sections) && feed.sections.find(s => s?.kind === "video" && s.items?.length);
     if (!first) throw Error("首页没有可显示的视频");
+    renderedHome = feed;
     $("#home-sections").innerHTML = "";
     $("#hot-tags").innerHTML = "";
     const catalog = feed.source === "catalog";
@@ -1259,7 +1401,7 @@
     box.innerHTML = "";
     box.hidden = true;
     $("#home-feed").hidden = false;
-    layoutNotice();
+    renderContinue();
     suggestions = feed.suggestions || {};
     if (!$("#suggestions").hidden) showSuggestions();
     setFeatured(feed.featured || [], feed.mobile_featured);
@@ -1272,9 +1414,7 @@
       button.onclick = () => {
         const slug = feed.tag_slugs?.[name];
         if (typeof slug === "string" && slug) {
-          state.tagSlug = slug;
-          state.tagName = name;
-          return channel("tag");
+          return channel("tag","",1,{tagSlug:slug,tagName:name});
         }
         $("#search-input").value = name;
         loadSearch();
@@ -1293,14 +1433,18 @@
       ["热播短剧", "hot", "/rank?type=hot"],
       ["专题推荐", "topics", "/topics"]
     ];
-    homeShelf({...first,title:"最近上新"});
+    const latestSection = {...first,title:"最近上新"};
+    const sections = [null,null,latestSection];
+    homeShelf(latestSection);
     const latest = $("#home-sections").children[0];
     const results = await Promise.allSettled(extra.map(async ([title,target,path],index) => {
       const data = await homeRequest(path);
       if (request !== state.listRequest) return;
       const list = Array.isArray(data) ? data : data?.items;
       if (!list?.length) return;
-      const row = homeShelf({title,target,kind:target === "topics" ? "topic" : "video",items:list.slice(0, target === "topics" ? 4 : 8)});
+      const section = {title,target,kind:target === "topics" ? "topic" : "video",items:list.slice(0, target === "topics" ? 4 : 8)};
+      sections[index < 2 ? index : index + 1] = section;
+      const row = homeShelf(section);
       const parent = $("#home-sections");
       if (row && parent.insertBefore) {
         row.dataset.order = String(index);
@@ -1309,6 +1453,7 @@
       }
     }));
     if (request !== state.listRequest) return;
+    renderedHome = {...feed,sections:sections.filter(Boolean)};
     box.dataset.loaded = "1";
     return results.some(r => r.status === "rejected") ? "partial" : true;
   }
@@ -1332,7 +1477,7 @@
   }
 
   function switchBrowse(mode) {
-    if ($(".modal-card").classList.contains("theater")) closeModal();
+    if (modalRoute) closeModal();
     closeQuick();
     closeSearch();
     expandChannels(false);
@@ -1355,14 +1500,18 @@
     delete $("#search-results").dataset.loaded;
   }
 
-  function browse(disk, manual = false) {
+  function browse(disk, manual = false, savedHome) {
+    if (!manual) visit("search",disk ? "disk" : "home");
     switchBrowse(disk ? "disk" : "home");
-    $("#browse-back").hidden = true;
     const box = $("#search-results");
+    $("#quick-search span").textContent = "搜索短剧、漫剧";
     $("#browse-title").textContent = disk ? "已下载" : "首页";
     $("#disk-btn").textContent = disk ? "返回首页" : "已下载";
     if (!manual) $("#search-input").value = "";
-    if (!disk) return loadHome(box);
+    if (!disk) {
+      if (savedHome) return homeFeed(savedHome,{skipExtras:true});
+      return loadHome(box);
+    }
     return loadList(box, "/downloaded", items => {
       box.dataset.loaded = "1";
       renderBrowse(items, {empty:"暂无已下载短剧"});
@@ -1391,7 +1540,7 @@
       b.disabled = n < 1 || n > total;
       b.setAttribute("aria-current", n === page ? "page" : "false");
       if (label) b.setAttribute("aria-label", n < page ? "上一页" : "下一页");
-      b.onclick = () => { if (n !== page) { document.documentElement.scrollTop = 0; choose(n); } };
+      b.onclick = () => { if (n !== page) choose(n); };
       box.appendChild(b);
     }
     button(page - 1,"‹");
@@ -1418,19 +1567,22 @@
   }
 
   function loadSearch(page = 1, type = "search", sort = "", keyword = $("#search-input").value.trim()) {
+    visit("search","query",page,type,sort,keyword);
     switchBrowse("query");
-    $("#browse-back").hidden = false;
+    $("#quick-search span").textContent = keyword || "搜索短剧、漫剧";
     $("#browse-title").textContent = keyword ? "搜索“" + keyword + "”" : "搜索结果";
     $("#disk-btn").textContent = "已下载";
     const box = $("#search-results");
-    state.query = [page, type, sort, keyword];
+    state.query = renderedQuery = [page, type, sort, keyword];
     if (!keyword) {
       state.listRequest++;
       renderEmpty(box, "输入关键词开始搜索");
       toast("请先输入搜索关键词");
       return;
     }
-    try { localStorage.setItem(historyKey, JSON.stringify([keyword,...readSearchHistory().filter(q => q !== keyword)].slice(0,12))); } catch {}
+    if (!restoring) {
+      try { localStorage.setItem(historyKey, JSON.stringify([keyword,...readSearchHistory().filter(q => q !== keyword)].slice(0,12))); } catch {}
+    }
     const tabs = $("#search-tabs");
     tabButtons(tabs, [["search","视频"],["post","帖子"]], type, t => loadSearch(1,t,"",keyword));
     const sorts = document.createElement("div");
@@ -1474,39 +1626,39 @@
   }
 
   const channelInfo = {
-    original:["黄果原创","汇集本站自制的原创短剧与漫剧。",[["","全部原创"],["manju","原创漫剧"],["duanju","原创短剧"]]],
-    duanju:["AI成人短剧","精选热播短剧，汇集独家原创、精选推荐与最新更新内容。"],
-    manju:["AI成人漫剧","浏览原创漫剧、精选推荐与最近更新的作品。"],
-    chigua:["黄果短剧博客","",[["","全部"],["gossip","黑料吃瓜"],["reviews","短剧剧评"]]],
-    recommend:["热门视频推荐","",[]],
-    newest:["最近上新视频","",[]],
-    tag:["","",[]]
+    original:["黄果原创",[["","全部原创"],["manju","原创漫剧"],["duanju","原创短剧"]]],
+    duanju:["AI短剧"],
+    manju:["AI漫剧"],
+    chigua:["博客",[["","全部"],["gossip","黑料吃瓜"],["reviews","短剧剧评"]]],
+    recommend:["精选推荐",[]],
+    newest:["最近上新",[]],
+    tag:["",[]]
   };
-  function loadModule() {
+  function loadModule(saved) {
     const key = state.channel || "duanju";
     const page = state.modulePage;
     const view = state.channelView;
-    const [title,intro,options = [["latest",mobileLayout?.matches ? "最新更新" : "最近更新"],["hot","当前热播"],["random","精选推荐"]]] = channelInfo[key];
-    const name = key === "tag" ? state.tagName + "短剧在线观看" : title;
-    $("#channel-crumb").textContent = name;
-    $("#channel-name").textContent = name;
-    $("#channel-intro").textContent = intro;
-    $("#channel-title").textContent = ({chigua:"最新文章",recommend:"全部推荐作品",newest:"最新上架作品",tag:"全部" + state.tagName + "短剧"})[key] ||
-      (view === "latest" ? "最新更新的" : view === "random" ? "精选推荐" : "热门") + name;
+    const [title,options = [["latest","最新更新"],["hot","当前热播"],["random","精选推荐"]]] = channelInfo[key];
+    $("#channel-name").textContent = key === "tag" ? state.tagName : title;
     $("#module-pages").hidden = true;
-    tabButtons($("#channel-tabs"),options,view,v => { state.channelView = v; state.modulePage = 1; loadModule(); });
+    tabButtons($("#channel-tabs"),options,view,v => channel(key,v));
     const box = $("#module-results");
     const path = "/catalog?key=" + key + "&page=" + page + (view ? "&view=" + view : "") +
       (key === "tag" ? "&slug=" + encodeURIComponent(state.tagSlug) : "");
-    return loadList(box, path, data => {
+    state.randomList = null;
+    function render(data) {
+      if (view === "random") state.randomList = data;
       renderCatalog(data.items,box,key === "chigua" ? "image" : "video");
-      pageButtons($("#module-pages"), page, data.pagination?.pages, n => { state.modulePage = n; loadModule(); });
-    });
+      pageButtons($("#module-pages"), page, data.pagination?.pages, n =>
+        channel(key,view,n,key === "tag" ? {tagSlug:state.tagSlug,tagName:state.tagName} : {}));
+    }
+    if (saved) return render(saved);
+    return loadList(box, path, render);
   }
 
   function loadRecent() {
     const box = $("#recent-results");
-    const limit = $("#recent-limit").value;
+    const limit = state.recentLimit = $("#recent-limit").value;
     return loadList(box, "/recent?limit=" + encodeURIComponent(limit), (items) => {
       const videos = items.filter((x) => x.type !== "image");
       const posts = items.filter((x) => x.type === "image");
@@ -1541,7 +1693,7 @@
     });
   }
 
-  function topicCard(t, home=false) {
+  function topicCard(t) {
         const card = document.createElement("button");
         card.className = "card topic-card";
         card.innerHTML =
@@ -1552,14 +1704,13 @@
             '<div class="desc">' + esc(t.desc || "") + "</div>" +
           "</div>";
         attachCoverFallback(card);
-        card.addEventListener("click", () => { if (home) return setTab("topics", t); loadTopic(t.slug, t.title); });
+        card.addEventListener("click", () => setTab("topics", {slug:t.slug,title:t.title}));
     return card;
   }
 
   function loadTopics(page = 1) {
     const box = $("#topics-results");
     box.className = "grid topic-grid";
-    $("#topics-back").classList.add("hidden");
     $("#topic-title").textContent = "AI成人短剧专题";
     $("#topic-summary").hidden = false;
     $("#topic-pages").hidden = true;
@@ -1569,7 +1720,7 @@
       box.innerHTML = "";
       items.forEach(t => box.appendChild(topicCard(t)));
       if (!items.length) renderEmpty(box, "没有专题");
-      pageButtons($("#topic-pages"),page,items.pagination?.pages,loadTopics);
+      pageButtons($("#topic-pages"),page,items.pagination?.pages,n => setTab("topics",{page:n}));
     });
   }
 
@@ -1578,18 +1729,18 @@
     state.topicSlug = slug;
     state.topicTitle = title;
     state.topicPage = page;
-    $("#topics-back").classList.remove("hidden");
     $("#topic-title").textContent = title;
     $("#topic-summary").hidden = true;
     $("#topic-pages").hidden = true;
     return loadList(box, "/topic?slug=" + encodeURIComponent(slug) + "&page=" + page, items => {
       renderCatalog(items, box);
-      pageButtons($("#topic-pages"),page,items.pagination?.pages,n => loadTopic(slug,title,n));
+      pageButtons($("#topic-pages"),page,items.pagination?.pages,n => setTab("topics",{slug,title,page:n}));
     });
   }
 
   function loadLibrary() {
     const box = $("#lib-results");
+    state.libraryQuery = [$("#lib-input").value,$("#lib-module").value,$("#lib-score").value];
     const q = encodeURIComponent($("#lib-input").value.trim());
     const module = encodeURIComponent($("#lib-module").value);
     const score = encodeURIComponent($("#lib-score").value || "0");
@@ -1896,7 +2047,7 @@
 
   function bindReels() {
     const view = $("#reel-view");
-    $("#reel-refresh").onclick = () => $("#refresh-status").click();
+    $("#reel-refresh").onclick = () => state.tab === "reels" ? $("#refresh-status").click() : setTab("reels");
     $("#reel-rank").onclick = () => ranking("hot");
     let queue = [], index = -1, page = 1, muted = true;
     let generation = 0, dispose, start, wheelUntil = 0;
@@ -1944,7 +2095,19 @@
     function swipe(step) {
       if (index + step >= 0) return show(index + step);
     }
-    async function show(target) {
+    function position() {
+      const video = $("#screen");
+      const desc = $("#reel-desc");
+      return {queue:queue.slice(),index,page,muted,
+        expanded:desc?.getAttribute("aria-expanded") === "true",descTop:desc?.scrollTop,
+        time:video?.currentTime || 0, paused:!!video?.paused && Number.isFinite(video.duration)};
+    }
+    function restore(saved) {
+      ({index,page,muted} = saved);
+      queue = saved.queue.slice();
+      return show(Math.max(0,index),saved);
+    }
+    async function show(target, saved) {
       stop();
       const request = generation;
       renderLoading(view);
@@ -1960,7 +2123,7 @@
         const item = await api("/detail?id=" + id);
         if (await globalThis.hgPlayerReady === false) throw Error("播放器加载失败，请重新打开应用");
         if (request !== generation) return;
-        render(item);
+        render(item,saved);
         return true;
       } catch (error) {
         if (request !== generation) return;
@@ -1974,7 +2137,7 @@
       }
     }
 
-    function render(item) {
+    function render(item, saved) {
       const total = item.total || item.episodes?.length;
       const facts = [item.author, ...tagsOf(item).slice(0,2)].filter(Boolean).join(" · ");
       view.innerHTML = `<canvas id="reel-light" width="16" height="16" aria-hidden="true"></canvas>
@@ -2033,7 +2196,12 @@
         } catch (e) { toast(e.message,true); }
         finally { collect.disabled = false; }
       };
-      dispose = mountPlayer(item,api,API,true,null,null,null,{muted,preview:{swipe,bind:bindPreview}});
+      if (desc && saved?.expanded) {
+        desc.onclick();
+        desc.scrollTop = saved.descTop;
+      }
+      const resume = saved && {time:saved.time,paused:saved.paused};
+      dispose = mountPlayer(item,api,API,true,null,null,null,{muted,restore:resume,preview:{swipe,bind:bindPreview}});
     }
 
     function bindPreview(video) {
@@ -2094,7 +2262,7 @@
       wheelUntil = Date.now() + 650;
       swipe(Math.sign(e.deltaY));
     }, {passive:false});
-    return {open,stop,resume:() => show(Math.max(0,index))};
+    return {open,stop,position,restore};
   }
 
   function setReaction(key, record, ep, enabled) {
@@ -2156,12 +2324,13 @@
 
   async function openDetail(id, autoplay=false, download=false, disk=false, startEpisode, options) {
     if (!isAdmin) { disk = false; download = false; }
+    if (!restoring) startModal("detail",id,{autoplay,download,disk,startEpisode,muted:options?.muted});
     const iphone = typeof InlineMovie !== "undefined" && InlineMovie.enabled();
     if (iphone) InlineMovie.unlock();
     const request = ++state.modalRequest;
     showModal('<div class="loading">加载详情中…</div>');
     // Ask during the actual tap. WebKit can deny the first request after a slow fetch.
-    const openingLock = iphone && autoplay && globalThis.createPlaybackWakeLock?.();
+    const openingLock = iphone && autoplay && !options?.restore?.paused && globalThis.createPlaybackWakeLock?.();
     if (openingLock) {
       openingLock.prepare();
       disposePlayer = openingLock.release;
@@ -2177,10 +2346,12 @@
       showModal(`
         <div class="watch-grid">
           <div class="watch-main">
-            <div class="watch-title"><button id="back-list" aria-label="返回列表" title="返回列表"><svg class="icon"><use href="#i-arrow"/></svg></button><strong>${esc(m.title)}</strong><span id="playing-ep"></span></div>
+            <div class="watch-title"><strong>${esc(m.title)}</strong><span id="playing-ep"></span></div>
             ${playerMarkup(m)}
             <button id="wake-retry" hidden>屏幕常亮未开启，点此重试</button>
-            <div id="reactions" role="group" aria-label="作品互动"></div>
+            <div id="reactions" role="group" aria-label="播放页操作">
+              <button id="back-list" aria-label="返回上一页" title="返回上一页"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>返回</button>
+            </div>
             <div class="watch-tools">
               <label class="quality"><span id="source"></span><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
                 <select id="play-line" aria-label="播放来源" title="播放来源">
@@ -2217,7 +2388,7 @@
       $(".modal-card").setAttribute("aria-modal","false");
       $(".app-shell").inert = false;
       $(".content").inert = true;
-      $("#back-list").addEventListener("click",closeModal);
+      $("#back-list").addEventListener("click",navigation.back);
       $(".modal-card").scrollTop = 0;
       disposePlayer = mountPlayer(m, api, API, autoplay, bindReactions(m, record), startEpisode, rememberView(record),
         openingLock ? {...options, wake:openingLock} : options);
@@ -2225,7 +2396,7 @@
         $("#local-line").hidden = true;
         $("#play-line").options[0].textContent = "自动选择在线线路";
       }
-      if (download) $("#dl-eps").focus();
+      if (download && !options?.restore) $("#dl-eps").focus({preventScroll:true});
       $("#dl-cancel").addEventListener("click", () => {
         $(".watch-download").open = false;
         $("#reactions button:last-child").focus({preventScroll:true});
@@ -2238,7 +2409,6 @@
         try {
           await api("/download", { method: "POST", body: { id: m.id, eps, cover: coverWanted, download: true } });
           if (request !== state.modalRequest) return;
-          closeModal();
           toast("已加入下载任务");
           setTab("jobs");
         } catch (e) {
@@ -2253,7 +2423,8 @@
     }
   }
 
-  async function openPost(id) {
+  async function openPost(id, saved) {
+    if (!restoring) startModal("post",id);
     const request = ++state.modalRequest;
     showModal('<div class="loading">加载详情中…</div>');
     try {
@@ -2303,16 +2474,18 @@
           active = slot;
           button.hidden = true;
           slot.insertAdjacentHTML("beforeend", playerMarkup(m));
-          disposePlayer = mountPlayer({...m, postIndex:Number(slot.dataset.index)}, api, API, true, null, null, progress);
+          disposePlayer = mountPlayer({...m, postIndex:Number(slot.dataset.index)}, api, API, true, null, null, progress,
+            {restore:saved?.position,muted:saved?.position?.muted});
+          saved = null;
         };
+        if (saved?.postIndex != null && saved.postIndex === slot.dataset.index) button.onclick();
       });
-      $("#post-cancel").addEventListener("click", closeModal);
+      $("#post-cancel").addEventListener("click", navigation.back);
       $("#post-dl").addEventListener("click", async () => {
         $("#post-dl").disabled = true;
         try {
           await api("/download_post", { method: "POST", body: { id: m.id, cover: false } });
           if (request !== state.modalRequest) return;
-          closeModal();
           toast("已加入下载任务");
           setTab("jobs");
         } catch (e) {
@@ -2542,7 +2715,8 @@
         applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
       });
     }
-    $("#browse-back").addEventListener("click", () => browse(false));
+    $("#page-back").addEventListener("click", navigation.back);
+    $("#reel-back").addEventListener("click", navigation.back);
     $("#feature-prev").addEventListener("click", () => showFeature(state.featureIndex - 1));
     $("#feature-next").addEventListener("click", () => showFeature(state.featureIndex + 1));
     for (const [id, dir] of [["thumb-prev",-1],["thumb-next",1]]) {
@@ -2575,14 +2749,21 @@
     }, {passive:true});
     $("#search-btn").addEventListener("click", () => loadSearch());
     $("#search-input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) loadSearch(); });
-    $("#recent-limit").addEventListener("change", loadRecent);
-    $("#topics-back").addEventListener("click", () => loadTopics());
-    $("#lib-search").addEventListener("submit", e => { e.preventDefault(); loadLibrary(); });
+    $("#recent-limit").addEventListener("change", () => {
+      visit("recent",$("#recent-limit").value);
+      loadRecent();
+    });
+    $("#lib-search").addEventListener("submit", e => {
+      e.preventDefault();
+      visit("library",$("#lib-input").value,$("#lib-module").value,$("#lib-score").value);
+      loadLibrary();
+    });
     $("#lib-sync-inc").addEventListener("click", () => startSync(true, false));
     $("#lib-sync-detail").addEventListener("click", () => startSync(true, true));
     $("#lib-sync-full").addEventListener("click", () => startSync(false, false));
     Object.keys(jobFilters).forEach(key => {
       $("#jobs-" + key).addEventListener("click", () => {
+        if (key !== state.jobFilter) visit("jobs",key);
         state.jobFilter = key;
         renderJobs();
       });
@@ -2616,8 +2797,8 @@
     form.addEventListener("change", markDirty);
     form.addEventListener("submit", saveSettings);
     $("#settings-refresh").addEventListener("click", () => checkRoutes("reconnect"));
-    $("#modal-close").addEventListener("click", closeModal);
-    $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+    $("#modal-close").addEventListener("click", navigation.back);
+    $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") navigation.back(); });
   }
 
   function startTimers() {

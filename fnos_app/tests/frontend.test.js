@@ -68,7 +68,9 @@ function app({mobile = false, FnAccess, pathname = "/hg/", storage, mountPlayer}
     sections[name] = new Element();
     sections[name].dataset.section = name;
   }
-  document.querySelectorAll = (sel) => sel === ".tab" ? Object.values(tabs) : sel === "#member-tabs button" ? Object.values(sections) : [];
+  const panels = Array.from(html.matchAll(/<section class="panel[^"]*" id="([^"]+)"/g),
+    ([,id]) => Object.assign($(id),{id}));
+  document.querySelectorAll = (sel) => sel === ".panel" ? panels : sel === ".tab" ? Object.values(tabs) : sel === "#member-tabs button" ? Object.values(sections) : [];
   const form = $("settings-form");
   form.elements = {};
   for (const [, name] of html.matchAll(/<(?:input|textarea) name="(\w+)"/g)) {
@@ -277,7 +279,7 @@ test("专题返回后忽略旧内容和提示", async () => {
   tab("topics");
   await take("/topics")([{ slug: "one", title: "专题一" }]);
   $("topics-results").children[0].fire();
-  $("topics-back").fire();
+  $("page-back").fire();
   await take("/topics")([]);
   await take("/topic?slug=one&page=1")([]);
   assert.match($("topics-results").innerHTML, /没有专题/);
@@ -495,6 +497,140 @@ function firstGrid($) {
   return $("home-sections").children[0].children[1];
 }
 
+test("浏览器前进后退与页内返回共用位置记录，分叉时丢弃前进记录", () => {
+  let pop, active = "推荐", button, backCalls = 0;
+  const history = {
+    state:{other:"保留"},
+    replaceState(s){this.state = s;},
+    pushState(s){this.state = s;},
+    back(){backCalls++;}
+  };
+  const create = vm.runInNewContext(readFileSync(join(www,"state.js"),"utf8") + "\ncreatePageHistory",
+    {history, setTimeout, clearTimeout, addEventListener(name,fn){if(name === "popstate") pop = fn;}});
+  const nav = create(()=>active, v=>{active = v;}, visible=>{button = visible;});
+  const root = history.state;
+  nav.push("search","query","私人关键词");
+  const query = history.state;
+  assert.equal(query.other,"保留");
+  assert.equal(history.scrollRestoration,"manual");
+  assert.doesNotMatch(JSON.stringify(query),/私人关键词/);
+  active = "搜索结果";
+  nav.push("search","query","私人关键词");
+  assert.equal(history.state,query);
+  nav.push("detail",42);
+  active = "播放器";
+  nav.back();
+  assert.equal(backCalls,1);
+  pop({state:query});
+  assert.equal(active,"搜索结果");
+  pop({state:history.state});
+  assert.equal(active,"播放器");
+  pop({state:root});
+  assert.equal(active,"推荐");
+  assert.equal(button,false);
+  nav.push("rank");
+  active = "榜单";
+  pop({state:{hgPage:{...root.hgPage,index:2}}});
+  assert.equal(active,"榜单");
+  pop({state:{hgPage:{session:"其他窗口",index:0}}});
+  assert.equal(active,"榜单");
+});
+
+test("首页经栏目、搜索、翻页后逐层返回，恢复搜索词、排序、轮播与滚动位置", async () => {
+  const { $, take, tab, document, requests } = homeApp();
+  const tick = () => new Promise(setImmediate);
+  const scroll = document.documentElement;
+  await take("/home")(homeData([{id:1,title:"第一部"},{id:2,title:"第二部"}]));
+  $("feature-next").fire();
+  scroll.scrollTop = 870;
+  $("hot-tags").scrollLeft = 102;
+  tab("rank");
+  await take("/catalog?key=rank&view=hot")({items:[{id:2}]});
+  scroll.scrollTop = 640;
+  $("search-input").value = "summer";
+  $("search-btn").fire();
+  const result = {items:[{id:1,title:"主角"}],pagination:{pages:3}};
+  await take("/search?q=summer&page=1")(result);
+  scroll.scrollTop = 328;
+  $("search-tabs").children.at(-1).children[1].onclick();
+  await take("/search?q=summer&page=1&view=new")(result);
+  scroll.scrollTop = 456;
+  $("search-pages").children.find(n=>n.textContent === "2").onclick();
+  const stale = take("/search?q=summer&page=2&view=new");
+  $("page-back").fire();
+  await tick();
+  assert.equal(scroll.scrollTop,456);
+  await stale({items:[{id:8,title:"迟到的内容"}]});
+  assert.match($("search-results").children[0].innerHTML,/主角/);
+  $("page-back").fire();
+  await tick();
+  assert.equal($("search-input").value,"summer");
+  assert.equal(scroll.scrollTop,328);
+  $("page-back").fire();
+  await tick();
+  assert.equal(scroll.scrollTop,640);
+  $("page-back").fire();
+  await tick();
+  assert.equal($("panel-search").dataset.mode,"home");
+  assert.equal($("feature-title").textContent,"第二部");
+  assert.equal($("hot-tags").scrollLeft,102);
+  assert.equal(scroll.scrollTop,870);
+  assert.ok(!requests.some(r=>r.url.endsWith("/home")));
+});
+
+test("专题列表翻页后打开专题再返回，保留来源页码及位置", async () => {
+  const { $, tab, take, document } = app();
+  const data = Object.assign([{slug:"one",title:"一"}],{pagination:{pages:3}});
+  tab("topics");
+  await take("/topics")(data);
+  $("topic-pages").children.find(n=>n.textContent === "2").onclick();
+  await take("/topics?page=2")(data);
+  document.documentElement.scrollTop = 318;
+  $("topics-results").children[0].fire();
+  await take("/topic?slug=one&page=1")([]);
+  $("page-back").fire();
+  await take("/topics?page=2")(data);
+  assert.equal(document.documentElement.scrollTop,318);
+});
+
+test("个人记录的栏目、筛选词和页码可恢复，返回到已下载不丢位置", async () => {
+  const { $, sections, take, tab, document } = app();
+  const tick = () => new Promise(setImmediate);
+  const data = {items:[],total:45,page:1,pages:3};
+  $("disk-btn").fire();
+  await take("/downloaded")([]);
+  document.documentElement.scrollTop = 283;
+  $("personal-button").fire();
+  await tick();
+  await take("/personal/history?page=1")(data);
+  sections.collects.fire();
+  await tick();
+  await take("/personal/collects?page=1")(data);
+  $("member-query").value = "love";
+  $("member-search").fire("submit");
+  await tick();
+  await take("/personal/collects?page=1&q=love")(data);
+  $("member-next").fire();
+  await tick();
+  await take("/personal/collects?page=2&q=love")({...data,page:2});
+  document.documentElement.scrollTop = 588;
+  tab("jobs");
+  await take("/jobs")([]);
+  for (const path of ["collects?page=2&q=love","collects?page=1&q=love","collects?page=1","history?page=1"]) {
+    $("page-back").fire();
+    await tick();
+    await take("/personal/"+path)({...data,page:path.includes("page=2") ? 2 : 1});
+    if (path.includes("page=2")) {
+      assert.equal($("member-query").value,"love");
+      assert.equal(document.documentElement.scrollTop,588);
+    }
+  }
+  $("page-back").fire();
+  await tick();
+  assert.equal($("panel-search").dataset.mode,"disk");
+  assert.equal(document.documentElement.scrollTop,283);
+});
+
 test("设置只显示版本号，进入首页后新安装仍可引导选择目录", async () => {
   for (const guided of [false, true]) {
     const { $, take, requests } = homeApp();
@@ -603,6 +739,41 @@ test("首页保留站点顺序和续播集数，已下载使用单独的列表",
   assert.equal($("browse-count").textContent, "");
 });
 
+test("继续观看只列出有进度的短剧，按历史顺序直达原集", async () => {
+  const { $, take } = homeApp();
+  await new Promise(setImmediate);
+  await take("/personal/resumes")([{id:8,ep:3,time:74},{id:2,ep:1,time:35}]);
+  await take("/personal/history?page=1")({items:[
+    {id:8,type:"post",title:"同编号文章"},{id:3,type:"video",title:"已看完"},
+    {id:2,type:"video",title:"先看"},{id:8,type:"video",title:"<剧名>",disk:true}
+  ]});
+  await take("/home")(homeData([{id:1}]));
+  const cards = $("continue-list").children;
+  assert.equal(cards.length,2);
+  assert.equal($("continue-section").hidden,false);
+  assert.match(cards[0].innerHTML,/先看/);
+  assert.match(cards[1].innerHTML,/&lt;剧名&gt;.*第 3 集.*1:14/);
+  cards[1].onclick();
+  take("/detail?id=8&disk=1");
+});
+
+test("顶栏和手机菜单可直接打开收藏，底栏推荐能从其他频道回到刷剧", async () => {
+  const { $, take, requests } = homeApp({mobile:true});
+  await take("/home")(homeData([{id:1}]));
+  for (const id of ["head-collects","quick-collects"]) {
+    $(id).fire();
+    await new Promise(setImmediate);
+    await take("/personal/collects?page=1")({items:[],page:1,pages:1,total:0});
+    $("reel-back").fire();
+    await new Promise(setImmediate);
+    assert.equal($("panel-search").classList.contains("active"),true);
+  }
+  const count = () => requests.filter(r=>r.url.endsWith("view=random")).length;
+  const before = count();
+  $("reel-refresh").onclick();
+  assert.equal(count(),before+1);
+});
+
 test("轮播完整保留站点选择，搜索与下载列表隐藏轮播", async () => {
   const { $, take } = homeApp();
   const picks = Array.from({length:6}, (_, id) => ({id,title:"剧集" + id}));
@@ -616,8 +787,9 @@ test("轮播完整保留站点选择，搜索与下载列表隐藏轮播", async
   $("search-btn").fire();
   assert.equal($("spotlight").hidden,true);
   assert.equal($("search-results").hidden,false);
-  $("browse-back").fire();
-  await take("/home")(homeData(picks));
+  $("page-back").fire();
+  await new Promise(setImmediate);
+  assert.equal($("feature-title").textContent,"剧集0");
   assert.equal($("spotlight").hidden,false);
   $("disk-btn").fire();
   await take("/downloaded")(picks);
@@ -1366,8 +1538,26 @@ test("备用列表先显示新剧，迟到的补充栏目不会覆盖搜索结�
   assert.equal($("search-input").value,"都市");
 });
 
-test("悬浮按钮由各栏目共享，个人页可返回已下载", async () => {
-  assert.match(html.split("</section>").at(-1), /id="home-tools".*aria-label="页面快捷操作"/);
+test("推荐底栏和栏目快捷栏共享返回记录，回到起点后都隐藏返回", async () => {
+  assert.match(html, /id="reel-nav"[^>]*>\s*<button id="reel-back" hidden/);
+  assert.match(html, /id="home-tools"[^>]*>\s*<button [^>]*id="page-back" hidden/);
+  const { $, tab, take, document } = homeApp({mobile:true});
+  await take("/home")(homeData([{id:1}]));
+  document.documentElement.scrollTop = 356;
+  tab("reels");
+  assert.equal($("reel-back").hidden,false);
+  $("reel-back").fire();
+  await new Promise(setImmediate);
+  assert.equal(document.documentElement.scrollTop,356);
+  assert.equal($("page-back").hidden,false);
+  $("page-back").fire();
+  assert.equal($("page-back").hidden,true);
+  assert.equal($("reel-back").hidden,true);
+});
+
+test("手机底栏与桌面导航由各栏目共享，个人页可返回已下载", async () => {
+  assert.match(html.split("</section>").at(-1), /id="reel-nav".*aria-label="底部导航"/);
+  assert.match(html.split("</header>")[0], /id="home-tools".*aria-label="页面快捷操作"/);
   const { $, take } = app({mobile:true});
   $("disk-btn").fire();
   await take("/downloaded")([]);
@@ -1376,7 +1566,7 @@ test("悬浮按钮由各栏目共享，个人页可返回已下载", async () =>
   await new Promise(setImmediate);
   await take("/personal/history?page=1")({items:[],total:0,pages:1,page:1});
   assert.ok(!$("home-tools").hidden);
-  $("personal-back").fire();
+  $("page-back").fire();
   assert.equal($("panel-search").dataset.mode,"disk");
 });
 

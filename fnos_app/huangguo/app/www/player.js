@@ -15,6 +15,8 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   const line = el("play-line");
   const next = el("auto-next");
   if (iphone && next) next.checked = false;
+  if (!single && options.line) line.value = options.line;
+  if (!single && options.autoNext != null) next.checked = options.autoNext;
   video.playsInline = true;
   video.controls = false;
   let metadataReady = false;
@@ -70,6 +72,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   let saved = post ? (resume.ep === m.postIndex + 1 ? {...resume,ep:1} : {}) : resume;
   let lastProgress = "";
   let ep = eps.includes(startEpisode) ? startEpisode : eps.includes(saved.ep) ? saved.ep : eps[0];
+  let restore = options.restore && {ep,time:options.restore.time,paused:options.restore.paused};
   const fragment = !single && document.createDocumentFragment ? document.createDocumentFragment() : null;
   const buttons = single ? [] : eps.map(n => {
     const btn = document.createElement("button");
@@ -199,7 +202,10 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
         if (request !== generation) return;
         updateRate();
         if (position && position < video.duration) video.currentTime = position;
-        else if (saved.ep === ep && saved.time > 2 && saved.time < video.duration - 3) video.currentTime = saved.time;
+        else if (restore?.ep === n) {
+          if (restore.time > 0 && restore.time < video.duration) video.currentTime = restore.time;
+        } else if (saved.ep === ep && saved.time > 2 && saved.time < video.duration - 3) video.currentTime = saved.time;
+        restore = null;
         metadataReady = true;
         controls.progress();
       };
@@ -261,7 +267,7 @@ function mountPlayer(m, api, base, autoplay, onEpisode, startEpisode, onProgress
   }
   mark();
   notice("", true);
-  if (autoplay) play(ep);
+  if (autoplay) play(ep,false,!!restore?.paused);
   return () => {
     globalThis.removeEventListener?.("pagehide", save);
     video.ontimeupdate = video.onpause = null;
